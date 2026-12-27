@@ -1,0 +1,5 @@
+nt-rail-client
+nt-x11-client
+*.o
+*.log
+__pycache__/
