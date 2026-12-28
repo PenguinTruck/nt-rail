@@ -22,6 +22,9 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
 #include <linux/vm_sockets.h>
 
 #include "../common/video_protocol.h"
@@ -347,6 +350,8 @@ extern int               g_geom_cache_dirty;
 extern int64_t           g_last_geom_save_ms;
 
 extern char g_host[128];
+extern uint32_t g_vsock_cid;
+extern uint32_t g_vsock_port;
 extern char g_user[128];
 extern char g_pass[128];
 extern char g_app[512];
@@ -457,5 +462,8 @@ void *rdp_thread_proc(void *arg);
 int   parse_rail_ctl_exec(char *buf, char **out_exe, char **out_args);
 void  init_rail_ctl_socket(void);
 void  poll_rail_ctl_socket(void);
+void  rail_session_key(char *out, size_t out_sz);
+int   start_vsock_rdp_bridge(uint32_t cid, uint32_t port, uint16_t *out_local_port);
+void  stop_vsock_rdp_bridge(void);
 
 #endif /* NT_RAIL_INTERNAL_H */

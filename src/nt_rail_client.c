@@ -124,6 +124,8 @@ int               g_geom_cache_dirty = 0;
 int64_t           g_last_geom_save_ms = 0;
 
 char g_host[128] = "192.168.122.40";
+uint32_t g_vsock_cid = 0;
+uint32_t g_vsock_port = 3389;
 char g_user[128] = "dev";
 char g_pass[128] = "dev";
 char g_app[512]  = "C:\\Windows\\System32\\mspaint.exe";
@@ -270,6 +272,8 @@ RailWin *find_by_xwin(Window xwin) {
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) strncpy(g_host, argv[++i], sizeof(g_host) - 1);
+        else if (strcmp(argv[i], "--vsock-cid") == 0 && i + 1 < argc) g_vsock_cid = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--vsock-port") == 0 && i + 1 < argc) g_vsock_port = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--user") == 0 && i + 1 < argc) strncpy(g_user, argv[++i], sizeof(g_user) - 1);
         else if (strcmp(argv[i], "--pass") == 0 && i + 1 < argc) strncpy(g_pass, argv[++i], sizeof(g_pass) - 1);
         else if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) strncpy(g_app, argv[++i], sizeof(g_app) - 1);
@@ -286,7 +290,7 @@ int main(int argc, char **argv) {
         }
         else if (strcmp(argv[i], "--shm") == 0 && i + 1 < argc) strncpy(g_shm_path, argv[++i], sizeof(g_shm_path) - 1);
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("Usage: %s [--host IP] [--user U] [--pass P] [--app EXE] [--cmd ARGS] [--shm PATH] [--no-shm] [--no-vsock-video] [--mic-audin] [--cursor-park monitor|window|none]\n", argv[0]);
+            printf("Usage: %s [--host IP | --vsock-cid CID [--vsock-port 3389]] [--user U] [--pass P] [--app EXE] [--cmd ARGS] [--shm PATH] [--no-shm] [--no-vsock-video] [--mic-audin] [--cursor-park monitor|window|none]\n", argv[0]);
             return 0;
         }
     }
@@ -387,7 +391,22 @@ int main(int argc, char **argv) {
     g_rdp = rctx->instance;
 
     rdpSettings *s = rctx->settings;
-    freerdp_settings_set_string(s, FreeRDP_ServerHostname, g_host);
+    if (g_vsock_cid > 0) {
+        uint16_t bridge_port = 0;
+        if (!start_vsock_rdp_bridge(g_vsock_cid, g_vsock_port, &bridge_port)) {
+            fprintf(stderr, "[nt-rail] Failed to start AF_VSOCK RDP bridge for cid=%u port=%u\n",
+                    g_vsock_cid, g_vsock_port);
+            freerdp_client_context_free(rctx);
+            return 1;
+        }
+        freerdp_settings_set_string(s, FreeRDP_ServerHostname, "127.0.0.1");
+        freerdp_settings_set_uint32(s, FreeRDP_ServerPort, (UINT32)bridge_port);
+        printf("[nt-rail] RDP transport: AF_VSOCK (cid=%u, port=%u) via local bridge 127.0.0.1:%u\n",
+               g_vsock_cid, g_vsock_port, (unsigned)bridge_port);
+        fflush(stdout);
+    } else {
+        freerdp_settings_set_string(s, FreeRDP_ServerHostname, g_host);
+    }
     freerdp_settings_set_string(s, FreeRDP_Username, g_user);
     freerdp_settings_set_string(s, FreeRDP_Password, g_pass);
     freerdp_settings_set_bool(s, FreeRDP_IgnoreCertificate, TRUE);
@@ -537,6 +556,7 @@ int main(int argc, char **argv) {
     if (g_vid_client_fd >= 0) shutdown(g_vid_client_fd, SHUT_RDWR);
     pthread_mutex_unlock(&g_vid_send_lock);
     pthread_join(rdp_th, NULL);
+    stop_vsock_rdp_bridge();
     if (vid_started) pthread_join(vid_th, NULL);
     while (g_win_count > 0) destroy_rail_win(g_wins[0]->windowId);
     nt_clip_cleanup();

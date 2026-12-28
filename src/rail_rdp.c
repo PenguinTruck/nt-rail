@@ -763,10 +763,201 @@ int parse_rail_ctl_exec(char *buf, char **out_exe, char **out_args) {
     return 1;
 }
 
+void rail_session_key(char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    if (g_vsock_cid > 0) {
+        snprintf(out, out_sz, "vsock-%u", g_vsock_cid);
+    } else {
+        snprintf(out, out_sz, "%.40s", g_host[0] ? g_host : "default");
+    }
+}
+
+/* ==================== Built-in Local Loopback <-> AF_VSOCK RDP Bridge ==================== */
+
+typedef struct {
+    int      tcp_fd;
+    uint32_t cid;
+    uint32_t port;
+} VsockBridgeConn;
+
+static int       g_bridge_srv_fd = -1;
+static int       g_bridge_running = 0;
+static uint32_t  g_bridge_cid = 0;
+static uint32_t  g_bridge_port = 3389;
+static pthread_t g_bridge_th;
+
+static int write_all_fd(int fd, const uint8_t *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+                if (poll(&pfd, 1, 2000) <= 0) return -1;
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static void *vsock_bridge_conn_proc(void *arg) {
+    VsockBridgeConn *c = (VsockBridgeConn *)arg;
+    int tfd = c->tcp_fd;
+    uint32_t cid = c->cid;
+    uint32_t port = c->port;
+    free(c);
+
+    int one = 1;
+    setsockopt(tfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+
+    int vfd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (vfd < 0) {
+        close(tfd);
+        return NULL;
+    }
+    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
+    setsockopt(vfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_vm svm;
+    memset(&svm, 0, sizeof(svm));
+    svm.svm_family = AF_VSOCK;
+    svm.svm_cid    = cid;
+    svm.svm_port   = port;
+    if (connect(vfd, (struct sockaddr *)&svm, sizeof(svm)) != 0) {
+        fprintf(stderr, "[nt-rail] AF_VSOCK connect(cid=%u, port=%u) failed: %s\n",
+                cid, port, strerror(errno));
+        fflush(stderr);
+        close(vfd);
+        close(tfd);
+        return NULL;
+    }
+    /* Clear connect timeout so idle RDP sessions never time out prematurely */
+    tv.tv_sec = 0; tv.tv_usec = 0;
+    setsockopt(vfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    uint8_t *buf = (uint8_t *)malloc(65536);
+    if (buf) {
+        int tcp_eof = 0, vsock_eof = 0;
+        while (!g_quit && g_bridge_running && !(tcp_eof && vsock_eof)) {
+            struct pollfd pfds[2];
+            int n = 0;
+            int idx_t = -1, idx_v = -1;
+            if (!tcp_eof)   { idx_t = n; pfds[n].fd = tfd; pfds[n].events = POLLIN; n++; }
+            if (!vsock_eof) { idx_v = n; pfds[n].fd = vfd; pfds[n].events = POLLIN; n++; }
+            int pr = poll(pfds, (nfds_t)n, 200);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (pr == 0) continue;
+            if (idx_t >= 0 && (pfds[idx_t].revents & (POLLIN | POLLHUP | POLLERR))) {
+                ssize_t r = recv(tfd, buf, 65536, 0);
+                if (r > 0) {
+                    if (write_all_fd(vfd, buf, (size_t)r) != 0) break;
+                } else if (r == 0 || (errno != EINTR && errno != EAGAIN)) {
+                    tcp_eof = 1;
+                    shutdown(vfd, SHUT_WR);
+                }
+            }
+            if (idx_v >= 0 && (pfds[idx_v].revents & (POLLIN | POLLHUP | POLLERR))) {
+                ssize_t r = recv(vfd, buf, 65536, 0);
+                if (r > 0) {
+                    if (write_all_fd(tfd, buf, (size_t)r) != 0) break;
+                } else if (r == 0 || (errno != EINTR && errno != EAGAIN)) {
+                    vsock_eof = 1;
+                    shutdown(tfd, SHUT_WR);
+                }
+            }
+        }
+        free(buf);
+    }
+    shutdown(vfd, SHUT_RDWR);
+    shutdown(tfd, SHUT_RDWR);
+    close(vfd);
+    close(tfd);
+    return NULL;
+}
+
+static void *vsock_bridge_accept_proc(void *arg) {
+    (void)arg;
+    while (!g_quit && g_bridge_running && g_bridge_srv_fd >= 0) {
+        struct pollfd pfd = { .fd = g_bridge_srv_fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, 200);
+        if (pr <= 0) continue;
+        int cfd = accept4(g_bridge_srv_fd, NULL, NULL, SOCK_CLOEXEC);
+        if (cfd < 0) continue;
+        VsockBridgeConn *c = (VsockBridgeConn *)malloc(sizeof(VsockBridgeConn));
+        if (!c) { close(cfd); continue; }
+        c->tcp_fd = cfd;
+        c->cid    = g_bridge_cid;
+        c->port   = g_bridge_port;
+        pthread_t th;
+        if (pthread_create(&th, NULL, vsock_bridge_conn_proc, c) == 0) {
+            pthread_detach(th);
+        } else {
+            free(c);
+            close(cfd);
+        }
+    }
+    return NULL;
+}
+
+int start_vsock_rdp_bridge(uint32_t cid, uint32_t port, uint16_t *out_local_port) {
+    if (cid == 0 || port == 0 || !out_local_port) return 0;
+    int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return 0;
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in sin;
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sin.sin_port = 0; /* ephemeral port */
+    if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) != 0 || listen(s, 8) != 0) {
+        close(s);
+        return 0;
+    }
+    socklen_t slen = sizeof(sin);
+    if (getsockname(s, (struct sockaddr *)&sin, &slen) != 0) {
+        close(s);
+        return 0;
+    }
+    g_bridge_srv_fd  = s;
+    g_bridge_cid     = cid;
+    g_bridge_port    = port;
+    g_bridge_running = 1;
+    if (pthread_create(&g_bridge_th, NULL, vsock_bridge_accept_proc, NULL) != 0) {
+        g_bridge_running = 0;
+        close(s);
+        g_bridge_srv_fd = -1;
+        return 0;
+    }
+    *out_local_port = ntohs(sin.sin_port);
+    return 1;
+}
+
+void stop_vsock_rdp_bridge(void) {
+    if (!g_bridge_running) return;
+    g_bridge_running = 0;
+    if (g_bridge_srv_fd >= 0) {
+        shutdown(g_bridge_srv_fd, SHUT_RDWR);
+        close(g_bridge_srv_fd);
+        g_bridge_srv_fd = -1;
+    }
+    pthread_join(g_bridge_th, NULL);
+}
+
 void init_rail_ctl_socket(void) {
     const char *rdir = getenv("XDG_RUNTIME_DIR");
     if (!rdir || !rdir[0]) rdir = "/tmp";
-    int n = snprintf(g_ctl_path, sizeof(g_ctl_path), "%.48s/nt-rail-%.40s.sock", rdir, g_host);
+    char key[48];
+    rail_session_key(key, sizeof(key));
+    int n = snprintf(g_ctl_path, sizeof(g_ctl_path), "%.48s/nt-rail-%.40s.sock", rdir, key);
     if (n < 0 || (size_t)n >= sizeof(g_ctl_path)) {
         g_ctl_path[0] = '\0';
         return;

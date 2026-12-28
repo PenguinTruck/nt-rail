@@ -1093,7 +1093,9 @@ static int          g_snap_geom_count = 0;
 static void build_geom_cache_path(char *out, size_t out_sz) {
     const char *rdir = getenv("XDG_RUNTIME_DIR");
     if (!rdir || !rdir[0]) rdir = "/tmp";
-    snprintf(out, out_sz, "%s/nt-rail-geom-%s.dat", rdir, g_host[0] ? g_host : "default");
+    char key[48];
+    rail_session_key(key, sizeof(key));
+    snprintf(out, out_sz, "%s/nt-rail-geom-%s.dat", rdir, key);
 }
 
 static uint32_t current_shm_agent_pid(void) {

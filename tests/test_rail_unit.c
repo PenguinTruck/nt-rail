@@ -586,6 +586,25 @@ static void test_geom_cache_save_restore_and_pid_guard(void) {
     unlink(path);
 }
 
+static void test_vsock_session_key_and_bridge_lifecycle(void) {
+    char key[64] = {0};
+    g_vsock_cid = 0;
+    strncpy(g_host, "192.168.122.40", sizeof(g_host) - 1);
+    rail_session_key(key, sizeof(key));
+    assert(strcmp(key, "192.168.122.40") == 0);
+
+    g_vsock_cid = 3;
+    rail_session_key(key, sizeof(key));
+    assert(strcmp(key, "vsock-3") == 0);
+
+    /* Bridge should bind an ephemeral 127.0.0.1 port and stop cleanly */
+    uint16_t lport = 0;
+    assert(start_vsock_rdp_bridge(3, 3389, &lport) == 1);
+    assert(lport > 0);
+    stop_vsock_rdp_bridge();
+    g_vsock_cid = 0;
+}
+
 int main(void) {
     printf("Running nt-rail-client C unit tests...\n");
     RUN_TEST(test_shm_abi);
@@ -601,6 +620,7 @@ int main(void) {
     RUN_TEST(test_clip_uri_and_file_transfer);
     RUN_TEST(test_auto_reconnect_policy);
     RUN_TEST(test_geom_cache_save_restore_and_pid_guard);
+    RUN_TEST(test_vsock_session_key_and_bridge_lifecycle);
     printf("All %d C unit tests passed.\n", g_passed);
     return 0;
 }
