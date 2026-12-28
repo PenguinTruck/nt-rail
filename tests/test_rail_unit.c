@@ -123,21 +123,19 @@ static void test_sanitize_and_icon_desktop(void) {
     assert(row1[0] == 0 && row1[1] == 255 && row1[2] == 0 && row1[3] == 255);
     assert(row1[4] == 0 && row1[5] == 0 && row1[6] == 0 && row1[7] == 0);
 
-    /* Verify .desktop creation & Icon= wiring */
-    char desk_path[700];
-    ensure_win_desktop_file("nt-win-notepad", "Notepad", icon_path, 1, desk_path, sizeof(desk_path));
-    assert(access(desk_path, R_OK) == 0);
-    FILE *df = fopen(desk_path, "r");
-    assert(df != NULL);
-    char content[2048] = {0};
-    size_t nr = fread(content, 1, sizeof(content) - 1, df);
-    fclose(df);
-    assert(nr > 0);
-    assert(strstr(content, "NoDisplay=true") != NULL);
-    assert(strstr(content, "StartupWMClass=nt-win-notepad") != NULL);
-    assert(strstr(content, "Name=Notepad") != NULL);
-    assert(strstr(content, "Icon=") != NULL);
-    assert(strstr(content, icon_path) != NULL);
+    /* Verify penguin-provider binary resolver honors PENGUIN_PROVIDER_BIN env override */
+    char bin[768] = {0};
+    char fake_pp[512];
+    snprintf(fake_pp, sizeof(fake_pp), "%s/penguin-provider", tmp_home);
+    FILE *pf = fopen(fake_pp, "w");
+    assert(pf != NULL);
+    fprintf(pf, "#!/bin/sh\nexit 0\n");
+    fclose(pf);
+    chmod(fake_pp, 0755);
+    setenv("PENGUIN_PROVIDER_BIN", fake_pp, 1);
+    assert(resolve_penguin_provider_bin(bin, sizeof(bin)) == 1);
+    assert(strcmp(bin, fake_pp) == 0);
+    unsetenv("PENGUIN_PROVIDER_BIN");
 
     if (saved_home[0]) setenv("HOME", saved_home, 1);
 }

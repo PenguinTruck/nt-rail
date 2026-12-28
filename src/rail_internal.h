@@ -258,8 +258,6 @@ extern Atom     g_net_active_window;
 extern Atom     g_net_client_list_stacking;
 extern Atom     g_net_wm_sync_request;
 extern Atom     g_net_wm_sync_counter;
-extern Atom     g_kde_desktop_file;
-extern Atom     g_gtk_app_id;
 
 extern Cursor   g_resize_cursors[8];
 extern Cursor   g_std_cursors[NT_CUR_STD_COUNT];
@@ -410,9 +408,9 @@ int  rail_wmsz_to_ewmh(uint16_t type);
 void sanitize_app_stem(const char *exe, char *stem, size_t stem_cap);
 int  save_win_icon_png(const char *desktop_id, const unsigned long *icon_data,
                        size_t icon_len, char *out_path, size_t out_cap);
-void ensure_win_desktop_file(const char *desktop_id, const char *display_name,
-                             const char *icon_path, int force_update,
-                             char *out_path, size_t out_cap);
+int  resolve_penguin_provider_bin(char *out, size_t out_sz);
+void dispatch_penguin_window_hint(Window xwin, const char *app_id, const char *display_name,
+                                  const char *icon_path, int force);
 void sync_win_icon_and_desktop(RailWin *rw, int force_desktop);
 void apply_win_app_class(RailWin *rw);
 void destroy_rail_win(uint32_t wid);

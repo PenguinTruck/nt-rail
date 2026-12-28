@@ -981,53 +981,97 @@ int save_win_icon_png(const char *desktop_id, const unsigned long *icon_data,
     return 1;
 }
 
-void ensure_win_desktop_file(const char *desktop_id, const char *display_name,
-                             const char *icon_path, int force_update,
-                             char *out_path, size_t out_cap) {
-    out_path[0] = '\0';
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) return;
-    char dir1[512], dir2[512], dir3[512];
-    snprintf(dir1, sizeof(dir1), "%s/.local", home);
-    snprintf(dir2, sizeof(dir2), "%s/.local/share", home);
-    snprintf(dir3, sizeof(dir3), "%s/.local/share/applications", home);
-    mkdir(dir1, 0755);
-    mkdir(dir2, 0755);
-    mkdir(dir3, 0755);
-    snprintf(out_path, out_cap, "%s/%s.desktop", dir3, desktop_id);
-    if (!force_update && access(out_path, F_OK) == 0) return;
+int resolve_penguin_provider_bin(char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return 0;
+    out[0] = '\0';
+    const char *env = getenv("PENGUIN_PROVIDER_BIN");
+    if (env && env[0] && access(env, X_OK) == 0) {
+        snprintf(out, out_sz, "%s", env);
+        return 1;
+    }
+    char self[512];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    if (n > 0) {
+        self[n] = '\0';
+        char *slash = strrchr(self, '/');
+        if (slash) {
+            *slash = '\0';
+            /* Check sibling PenguinTruck/penguin-providers or mono-repo sibling */
+            static const char *const kRel[] = {
+                "/../penguin-providers/penguin-provider",
+                "/../../PenguinTruck/penguin-providers/penguin-provider",
+                "/../../penguin-providers/penguin-provider",
+                NULL
+            };
+            for (int i = 0; kRel[i]; i++) {
+                char cand[768];
+                snprintf(cand, sizeof(cand), "%s%s", self, kRel[i]);
+                if (access(cand, X_OK) == 0) {
+                    snprintf(out, out_sz, "%s", cand);
+                    return 1;
+                }
+            }
+        }
+    }
+    /* Fallback to PATH lookup via execvp("penguin-provider", ...) */
+    snprintf(out, out_sz, "penguin-provider");
+    return 1;
+}
 
-    char existing_icon[700] = "";
-    if (!icon_path || !icon_path[0]) {
-        snprintf(existing_icon, sizeof(existing_icon), "%s/.local/share/icons/nt-win/%s.png", home, desktop_id);
-        if (access(existing_icon, F_OK) == 0) icon_path = existing_icon;
-    }
+void dispatch_penguin_window_hint(Window xwin, const char *app_id, const char *display_name,
+                                  const char *icon_path, int force) {
+    if (!app_id || !app_id[0] || !display_name || !display_name[0]) return;
+    char bin[768];
+    if (!resolve_penguin_provider_bin(bin, sizeof(bin))) return;
 
-    char tmp[768];
-    snprintf(tmp, sizeof(tmp), "%s.tmp.%d", out_path, (int)getpid());
-    FILE *f = fopen(tmp, "w");
-    if (!f) { out_path[0] = '\0'; return; }
-    fprintf(f,
-            "[Desktop Entry]\n"
-            "Type=Application\n"
-            "Name=%s\n"
-            "StartupWMClass=%s\n"
-            "NoDisplay=true\n",
-            display_name, desktop_id);
-    if (icon_path && icon_path[0]) {
-        fprintf(f, "Icon=%s\n", icon_path);
+    char xwin_str[32];
+    snprintf(xwin_str, sizeof(xwin_str), "0x%lx", (unsigned long)xwin);
+
+    /* Non-blocking double-fork so X11 render loop never stalls and no zombies accumulate */
+    pid_t p1 = fork();
+    if (p1 < 0) return;
+    if (p1 == 0) {
+        pid_t p2 = fork();
+        if (p2 == 0) {
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > 2) close(devnull);
+            }
+            char *argv[14];
+            int k = 0;
+            argv[k++] = bin;
+            argv[k++] = "window-hint";
+            argv[k++] = "--xwin";
+            argv[k++] = xwin_str;
+            argv[k++] = "--app-id";
+            argv[k++] = (char *)app_id;
+            argv[k++] = "--name";
+            argv[k++] = (char *)display_name;
+            if (icon_path && icon_path[0]) {
+                argv[k++] = "--icon";
+                argv[k++] = (char *)icon_path;
+            }
+            if (force) {
+                argv[k++] = "--force";
+            }
+            argv[k] = NULL;
+            execvp(bin, argv);
+            _exit(127);
+        }
+        _exit(0);
     }
-    fclose(f);
-    if (rename(tmp, out_path) != 0) {
-        unlink(tmp);
-        out_path[0] = '\0';
-    }
+    int st = 0;
+    (void)waitpid(p1, &st, 0);
 }
 
 void sync_win_icon_and_desktop(RailWin *rw, int force_desktop) {
     if (!rw || !rw->xwin || rw->is_popup || !rw->desktop_id[0]) return;
     char icon_path[700] = "";
     if (rw->icon_data && rw->icon_len > 2) {
+        /* Standard EWMH _NET_WM_ICON stays directly in nt-rail */
         XChangeProperty(g_dpy, rw->xwin, g_net_wm_icon, XA_CARDINAL, 32,
                         PropModeReplace, (const unsigned char *)rw->icon_data,
                         (int)rw->icon_len);
@@ -1035,13 +1079,8 @@ void sync_win_icon_and_desktop(RailWin *rw, int force_desktop) {
             force_desktop = 1;
         }
     }
-    char desktop_path[700];
-    ensure_win_desktop_file(rw->desktop_id, rw->display_name, icon_path, force_desktop,
-                            desktop_path, sizeof(desktop_path));
-    if (desktop_path[0] && g_kde_desktop_file != None) {
-        XChangeProperty(g_dpy, rw->xwin, g_kde_desktop_file, g_utf8_string, 8,
-                        PropModeReplace, (const unsigned char *)desktop_path, (int)strlen(desktop_path));
-    }
+    /* Delegate DE-specific .desktop / _KDE_NET_WM_DESKTOP_FILE / _GTK_APPLICATION_ID to penguin-providers */
+    dispatch_penguin_window_hint(rw->xwin, rw->desktop_id, rw->display_name, icon_path, force_desktop);
 }
 
 void apply_win_app_class(RailWin *rw) {
@@ -1067,10 +1106,6 @@ void apply_win_app_class(RailWin *rw) {
 
     XClassHint ch = { .res_name = rw->desktop_id, .res_class = rw->desktop_id };
     XSetClassHint(g_dpy, rw->xwin, &ch);
-    if (g_gtk_app_id != None) {
-        XChangeProperty(g_dpy, rw->xwin, g_gtk_app_id, g_utf8_string, 8,
-                        PropModeReplace, (const unsigned char *)rw->desktop_id, (int)strlen(rw->desktop_id));
-    }
     snprintf(rw->app_class, sizeof(rw->app_class), "%s", exe);
     sync_win_icon_and_desktop(rw, 0);
 }

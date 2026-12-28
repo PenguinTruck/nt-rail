@@ -30,8 +30,6 @@ Atom     g_net_active_window = 0;
 Atom     g_net_client_list_stacking = 0;
 Atom     g_net_wm_sync_request = 0;
 Atom     g_net_wm_sync_counter = 0;
-Atom     g_kde_desktop_file = 0;
-Atom     g_gtk_app_id = 0;
 
 Cursor   g_resize_cursors[8];
 Cursor   g_std_cursors[NT_CUR_STD_COUNT];
@@ -349,8 +347,6 @@ int main(int argc, char **argv) {
     g_net_client_list_stacking = XInternAtom(g_dpy, "_NET_CLIENT_LIST_STACKING", False);
     g_net_wm_sync_request  = XInternAtom(g_dpy, "_NET_WM_SYNC_REQUEST", False);
     g_net_wm_sync_counter  = XInternAtom(g_dpy, "_NET_WM_SYNC_REQUEST_COUNTER", False);
-    g_kde_desktop_file     = XInternAtom(g_dpy, "_KDE_NET_WM_DESKTOP_FILE", False);
-    g_gtk_app_id           = XInternAtom(g_dpy, "_GTK_APPLICATION_ID", False);
     {
         int se = 0, serr = 0, smaj = 0, smin = 0;
         if (XSyncQueryExtension(g_dpy, &se, &serr) && XSyncInitialize(g_dpy, &smaj, &smin)) {
