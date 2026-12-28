@@ -795,7 +795,7 @@ void destroy_rail_win(uint32_t wid) {
             if (!rw->wl_blocked) {
                 printf("[nt-rail] -Window 0x%x '%s'\n", rw->windowId, rw->title);
             }
-            if (g_shm_hdr) {
+            if (g_shm_hdr && !g_shutting_down && !g_reconnecting_state) {
                 for (int k = 0; k < (int)NT_SHM_MAX_SLOTS; k++) {
                     if (g_shm_hdr->desired[k].hwnd == rw->windowId) {
                         g_shm_hdr->desired[k].gen = 0;
@@ -1075,6 +1075,170 @@ void apply_win_app_class(RailWin *rw) {
     sync_win_icon_and_desktop(rw, 0);
 }
 
+#define NT_GEOM_CACHE_MAGIC   0x4E544743u /* "NTGC" */
+#define NT_GEOM_CACHE_VERSION 1u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t agent_pid;
+    uint32_t count;
+} GeomCacheHdr;
+
+static SavedWinGeom g_restore_geoms[MAX_RAIL_WINS];
+static int          g_restore_geom_count = 0;
+static SavedWinGeom g_snap_geoms[MAX_RAIL_WINS];
+static int          g_snap_geom_count = 0;
+
+static void build_geom_cache_path(char *out, size_t out_sz) {
+    const char *rdir = getenv("XDG_RUNTIME_DIR");
+    if (!rdir || !rdir[0]) rdir = "/tmp";
+    snprintf(out, out_sz, "%s/nt-rail-geom-%s.dat", rdir, g_host[0] ? g_host : "default");
+}
+
+static uint32_t current_shm_agent_pid(void) {
+    if (!shm_agent_alive()) return 0;
+    return __atomic_load_n(&g_shm_hdr->agent_pid, __ATOMIC_ACQUIRE);
+}
+
+void snapshot_live_win_geoms(void) {
+    g_snap_geom_count = 0;
+    for (int i = 0; i < g_win_count && g_snap_geom_count < MAX_RAIL_WINS; i++) {
+        RailWin *rw = g_wins[i];
+        if (!rw || !rw->xwin || rw->is_popup || rw->is_child_overlay) continue;
+        if (rw->showState == WINDOW_SHOW_MINIMIZED) continue;
+        if (rw->x11_w < 32 || rw->x11_h < 32) continue;
+        if (rw->x11_x < -4000 || rw->x11_y < -4000) continue;
+        SavedWinGeom *sg = &g_snap_geoms[g_snap_geom_count++];
+        sg->hwnd = rw->windowId;
+        sg->x = rw->x11_x;
+        sg->y = rw->x11_y;
+        sg->w = rw->x11_w;
+        sg->h = rw->x11_h;
+        sg->maximized = rw->wm_maximized ? 1 : 0;
+        sg->valid = 1;
+    }
+}
+
+int save_geom_cache_to_path(const char *path, uint32_t agent_pid) {
+    if (!path || !path[0] || agent_pid == 0) return 0;
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)getpid());
+    FILE *fp = fopen(tmp, "wb");
+    if (!fp) return 0;
+    GeomCacheHdr hdr = {
+        .magic = NT_GEOM_CACHE_MAGIC,
+        .version = NT_GEOM_CACHE_VERSION,
+        .agent_pid = agent_pid,
+        .count = (uint32_t)g_snap_geom_count,
+    };
+    int ok = (fwrite(&hdr, sizeof(hdr), 1, fp) == 1);
+    if (ok && g_snap_geom_count > 0) {
+        ok = (fwrite(g_snap_geoms, sizeof(SavedWinGeom), (size_t)g_snap_geom_count, fp) ==
+              (size_t)g_snap_geom_count);
+    }
+    fclose(fp);
+    if (!ok || rename(tmp, path) != 0) {
+        unlink(tmp);
+        return 0;
+    }
+    chmod(path, 0600);
+    return 1;
+}
+
+int load_geom_cache_from_path(const char *path, uint32_t expected_agent_pid) {
+    g_restore_geom_count = 0;
+    if (!path || !path[0] || expected_agent_pid == 0) return 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    GeomCacheHdr hdr;
+    if (fread(&hdr, sizeof(hdr), 1, fp) != 1 ||
+        hdr.magic != NT_GEOM_CACHE_MAGIC ||
+        hdr.version != NT_GEOM_CACHE_VERSION ||
+        hdr.agent_pid != expected_agent_pid ||
+        hdr.count > MAX_RAIL_WINS) {
+        fclose(fp);
+        return 0;
+    }
+    if (hdr.count > 0 &&
+        fread(g_restore_geoms, sizeof(SavedWinGeom), hdr.count, fp) != hdr.count) {
+        fclose(fp);
+        return 0;
+    }
+    fclose(fp);
+    g_restore_geom_count = (int)hdr.count;
+    return g_restore_geom_count;
+}
+
+void save_geom_cache_if_needed(int force) {
+    if (!force) {
+        if (!g_geom_cache_dirty) return;
+        int64_t t = now_ms();
+        /* Wait 3s after process start so initial windows finish consuming g_restore_geoms */
+        if (g_t0_ms > 0 && (t - g_t0_ms) < 3000) return;
+        if (g_last_geom_save_ms > 0 && (t - g_last_geom_save_ms) < 1500) return;
+    }
+    uint32_t pid = current_shm_agent_pid();
+    if (pid == 0) return;
+    snapshot_live_win_geoms();
+    if (g_snap_geom_count == 0) return;
+    char path[384];
+    build_geom_cache_path(path, sizeof(path));
+    if (save_geom_cache_to_path(path, pid)) {
+        g_geom_cache_dirty = 0;
+        g_last_geom_save_ms = now_ms();
+    }
+}
+
+void load_geom_cache_for_host(void) {
+    uint32_t pid = current_shm_agent_pid();
+    if (pid == 0) return;
+    char path[384];
+    build_geom_cache_path(path, sizeof(path));
+    int n = load_geom_cache_from_path(path, pid);
+    if (n > 0) {
+        printf("[nt-rail] Loaded %d cached window geometries for live session (agent_pid=%u)\n", n, pid);
+        fflush(stdout);
+    }
+}
+
+int take_saved_win_geom(uint32_t hwnd, int *x, int *y, int *w, int *h, int *maximized) {
+    for (int i = 0; i < g_restore_geom_count; i++) {
+        if (g_restore_geoms[i].valid && g_restore_geoms[i].hwnd == hwnd) {
+            int sx = g_restore_geoms[i].x, sy = g_restore_geoms[i].y;
+            int sw = g_restore_geoms[i].w, sh = g_restore_geoms[i].h;
+            int smax = g_restore_geoms[i].maximized ? 1 : 0;
+            g_restore_geoms[i].valid = 0;
+            int max_w = (g_park_mon_w > 0 && g_park_mon_x > 0) ? g_park_mon_x : g_scr_w;
+            if (sw < 32 || sh < 32 || sx < -sw + 32 || sx > max_w - 32 ||
+                sy < -sh + 32 || sy > g_scr_h - 32) {
+                return 0;
+            }
+            if (x) *x = sx;
+            if (y) *y = sy;
+            if (w) *w = sw;
+            if (h) *h = sh;
+            if (maximized) *maximized = smax;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void prune_stale_reconnecting_wins(void) {
+    if (g_reconnect_prune_at_ms <= 0 || now_ms() < g_reconnect_prune_at_ms) return;
+    g_reconnect_prune_at_ms = 0;
+    for (int i = g_win_count - 1; i >= 0; i--) {
+        if (g_wins[i]->reconnecting) {
+            printf("[nt-rail] Pruning window 0x%x '%s' that closed while disconnected\n",
+                   g_wins[i]->windowId, g_wins[i]->title);
+            fflush(stdout);
+            destroy_rail_win(g_wins[i]->windowId);
+        }
+    }
+    save_geom_cache_if_needed(1);
+}
+
 void apply_win_create_update(const QueueEvt *ev) {
     RailWin *rw = find_by_wid(ev->windowId);
     int is_new = 0;
@@ -1087,6 +1251,11 @@ void apply_win_create_update(const QueueEvt *ev) {
         rw->cur_cursor_dir = -1;
         g_wins[g_win_count++] = rw;
         is_new = 1;
+    }
+
+    int was_reconnecting = rw->reconnecting;
+    if (was_reconnecting) {
+        rw->reconnecting = 0;
     }
 
     if (ev->fieldFlags & WINDOW_ORDER_FIELD_OWNER) rw->ownerWindowId = ev->ownerWindowId;
@@ -1228,6 +1397,22 @@ void apply_win_create_update(const QueueEvt *ev) {
         rw->awaiting_owner = 0;
     }
 
+    if (was_reconnecting && rw->xwin && !rw->is_popup && !rw->is_child_overlay &&
+        rw->showState != WINDOW_SHOW_MINIMIZED && rw->x11_w >= 32 && rw->x11_h >= 32) {
+        /* Windows clamps windows onto a single headless display on RDP disconnect.
+         * Keep the exact pre-sleep Linux X11 window position and snap Windows back! */
+        printf("[nt-rail] Re-syncing preserved window 0x%x: win=(%d,%d %dx%d) -> linux=(%d,%d %dx%d) max=%d\n",
+               rw->windowId, rw->vis_x, rw->vis_y, rw->vis_w, rw->vis_h,
+               rw->x11_x, rw->x11_y, rw->x11_w, rw->x11_h, rw->wm_maximized);
+        fflush(stdout);
+        rw->vis_x = rw->x11_x;
+        rw->vis_y = rw->x11_y;
+        rw->vis_w = rw->x11_w;
+        rw->vis_h = rw->x11_h;
+        push_desired_geom(rw, rw->x11_x, rw->x11_y, rw->x11_w, rw->x11_h, rw->wm_maximized);
+        g_vid_targets_dirty = 1;
+    }
+
     materialize_and_sync_win(rw, is_new || !rw->xwin, ev->fieldFlags);
 }
 
@@ -1261,6 +1446,7 @@ void map_rail_win_now(RailWin *rw) {
     rw->pending_map = 0;
     rw->pending_map_since_ms = 0;
     g_vid_targets_dirty = 1;
+    if (!rw->is_popup && !rw->is_child_overlay) g_geom_cache_dirty = 1;
     sync_xwin_map();
     if (rw->pending_map_activate) {
         rw->pending_map_activate = 0;
@@ -1330,6 +1516,18 @@ void materialize_and_sync_win(RailWin *rw, int is_new, uint32_t fieldFlags) {
     }
 
     if (!rw->xwin) {
+        int restored_from_cache = 0;
+        int rest_x = 0, rest_y = 0, rest_w = 0, rest_h = 0, rest_max = 0;
+        int orig_vis_x = rw->vis_x, orig_vis_y = rw->vis_y, orig_vis_w = rw->vis_w, orig_vis_h = rw->vis_h;
+        if (!rw->is_popup && !rw->is_child_overlay && rw->showState != WINDOW_SHOW_MINIMIZED &&
+            take_saved_win_geom(rw->windowId, &rest_x, &rest_y, &rest_w, &rest_h, &rest_max)) {
+            rw->vis_x = rest_x;
+            rw->vis_y = rest_y;
+            rw->vis_w = rest_w;
+            rw->vis_h = rest_h;
+            if (rest_max) rw->showState = WINDOW_SHOW_MAXIMIZED;
+            restored_from_cache = 1;
+        }
         XSetWindowAttributes swa;
         memset(&swa, 0, sizeof(swa));
         swa.event_mask = ExposureMask | StructureNotifyMask |
@@ -1420,6 +1618,13 @@ void materialize_and_sync_win(RailWin *rw, int is_new, uint32_t fieldFlags) {
                     break;
                 }
             }
+        }
+        if (restored_from_cache) {
+            printf("[nt-rail] Restored cached geometry wid=0x%x win=(%d,%d %dx%d) -> linux=(%d,%d %dx%d) max=%d\n",
+                   rw->windowId, orig_vis_x, orig_vis_y, orig_vis_w, orig_vis_h,
+                   rest_x, rest_y, rest_w, rest_h, rest_max);
+            fflush(stdout);
+            push_desired_geom(rw, rest_x, rest_y, rest_w, rest_h, rest_max);
         }
         printf("[nt-rail] +Window 0x%x %s (%d,%d %dx%d) show=%u st=0x%x ex=0x%x own=0x%x margins=(%d,%d,%d,%d) '%s'\n",
                rw->windowId, rw->is_child_overlay ? "(child-overlay)" : (rw->is_popup ? "(popup)" : ""),
@@ -1553,7 +1758,9 @@ void apply_queued_events(void) {
                 break;
 
             case QEVT_WIN_DELETE:
-                destroy_rail_win(ev.windowId);
+                if (!g_reconnecting_state) {
+                    destroy_rail_win(ev.windowId);
+                }
                 break;
 
             case QEVT_WIN_ICON: {
@@ -1626,6 +1833,14 @@ void apply_queued_events(void) {
                 if (!rw || !rw->xwin || rw->is_popup) break;
                 XSizeHints *sh = XAllocSizeHints();
                 if (sh) {
+                    long supplied = 0;
+                    XGetWMNormalHints(g_dpy, rw->xwin, sh, &supplied);
+                    /* Always preserve USPosition | PPosition so KWin honors restored placement on deferred map! */
+                    sh->flags |= USPosition | PPosition | USSize;
+                    sh->x = rw->x11_x;
+                    sh->y = rw->x11_y;
+                    sh->width = rw->x11_w;
+                    sh->height = rw->x11_h;
                     int minw = ev.min_w - rw->margin_l - rw->margin_r;
                     int minh = ev.min_h - rw->margin_t - rw->margin_b;
                     int maxw = ev.max_w - rw->margin_l - rw->margin_r;
@@ -1677,7 +1892,23 @@ void apply_queued_events(void) {
                 break;
             }
 
+            case QEVT_RECONNECTING:
+                g_reconnecting_state = 1;
+                g_reconnect_prune_at_ms = 0;
+                save_geom_cache_if_needed(1);
+                for (int i = 0; i < g_win_count; i++) {
+                    g_wins[i]->reconnecting = 1;
+                }
+                break;
+
+            case QEVT_RECONNECTED:
+                g_reconnecting_state = 0;
+                g_reconnect_prune_at_ms = now_ms() + 3000;
+                g_vid_targets_dirty = 1;
+                break;
+
             case QEVT_DISCONNECTED:
+                save_geom_cache_if_needed(1);
                 g_quit = 1;
                 break;
         }

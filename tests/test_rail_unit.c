@@ -1,5 +1,5 @@
 #include "../src/rail_internal.h"
-#include "../src/nt_clip_files.h"
+#include "../nt_clip_files.h"
 #include <assert.h>
 #include <winpr/file.h>
 #include <winpr/shell.h>
@@ -407,10 +407,10 @@ static UINT mock_client_fcr(CliprdrClientContext *clip, const CLIPRDR_FILE_CONTE
 
 static void test_clip_uri_and_file_transfer(void) {
     /* 1. URI decode/encode with spaces, Japanese (よなか), Traditional Chinese (繁體中文) */
-    const char *orig = "/home/user/music folder/track_よなか_繁體.mp3";
+    const char *orig = "/home/user/nacho voice/nacho_よなか_繁體.mp3";
     char enc[1024], dec[1024];
     assert(nt_uri_encode_file_path(orig, enc, sizeof(enc)) == 1);
-    assert(strncmp(enc, "file:///home/user/music%20folder/", 33) == 0);
+    assert(strncmp(enc, "file:///home/user/nacho%20voice/", 38) == 0);
     assert(nt_uri_decode_file_path(enc, dec, sizeof(dec)) == 1);
     assert(strcmp(dec, orig) == 0);
 
@@ -524,6 +524,68 @@ static void test_clip_uri_and_file_transfer(void) {
     free(fgdw);
 }
 
+static void test_auto_reconnect_policy(void) {
+    /* Must NOT auto-reconnect before initial handshake */
+    assert(rail_should_auto_reconnect(0x0002000Du, 0, 0) == 0);
+    assert(rail_should_auto_reconnect(0x0002000Du, 1, 0) == 0);
+
+    /* Must auto-reconnect on transport drop / Broken pipe after host suspend/resume */
+    assert(rail_should_auto_reconnect(0x0002000Du, 1, 1) == 1);
+    assert(rail_should_auto_reconnect(0x00000000u, 1, 1) == 1);
+    assert(rail_should_auto_reconnect(ERRINFO_IDLE_TIMEOUT, 1, 1) == 1);
+
+    /* Must NOT auto-reconnect on explicit user logoff or takeover */
+    assert(rail_should_auto_reconnect(ERRINFO_LOGOFF_BY_USER, 1, 1) == 0);
+    assert(rail_should_auto_reconnect(0x0001000Cu, 1, 1) == 0);
+    assert(rail_should_auto_reconnect(ERRINFO_RPC_INITIATED_LOGOFF, 1, 1) == 0);
+    assert(rail_should_auto_reconnect(ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER, 1, 1) == 0);
+    assert(rail_should_auto_reconnect(ERRINFO_DISCONNECTED_BY_OTHER_CONNECTION, 1, 1) == 0);
+}
+
+static void test_geom_cache_save_restore_and_pid_guard(void) {
+    RailWin w1, w2, w_min;
+    memset(&w1, 0, sizeof(w1));
+    memset(&w2, 0, sizeof(w2));
+    memset(&w_min, 0, sizeof(w_min));
+
+    w1.windowId = 0x1102f4u; w1.xwin = 101; w1.x11_x = 369;  w1.x11_y = 181; w1.x11_w = 1182; w1.x11_h = 717; w1.showState = 5;
+    w2.windowId = 0x0b0668u; w2.xwin = 102; w2.x11_x = 2109; w2.x11_y = 281; w2.x11_w = 376;  w2.x11_h = 410; w2.wm_maximized = 1; w2.showState = 3;
+    w_min.windowId = 0x8017au; w_min.xwin = 103; w_min.x11_x = -31995; w_min.x11_y = -32000; w_min.x11_w = 2; w_min.x11_h = 28; w_min.showState = WINDOW_SHOW_MINIMIZED;
+
+    g_scr_w = 4040; g_scr_h = 1080;
+    g_park_mon_x = 3840; g_park_mon_w = 200;
+    g_wins[0] = &w1; g_wins[1] = &w2; g_wins[2] = &w_min;
+    g_win_count = 3;
+
+    char path[256];
+    snprintf(path, sizeof(path), "/tmp/nt-rail-geom-ut-%d.dat", (int)getpid());
+    snapshot_live_win_geoms();
+    assert(save_geom_cache_to_path(path, 4504u) == 1);
+    g_win_count = 0;
+
+    /* Mismatched agent_pid (e.g. after VM reboot) MUST be rejected */
+    assert(load_geom_cache_from_path(path, 9999u) == 0);
+
+    /* Matching agent_pid MUST restore exact pre-disconnect coords for both monitors (and skip minimized) */
+    assert(load_geom_cache_from_path(path, 4504u) == 2);
+    int rx = 0, ry = 0, rw = 0, rh = 0, rmax = 0;
+    assert(take_saved_win_geom(0x1102f4u, &rx, &ry, &rw, &rh, &rmax) == 1);
+    assert(rx == 369 && ry == 181 && rw == 1182 && rh == 717 && rmax == 0);
+    /* Snapshot mid-startup MUST NOT clobber remaining unconsumed restore entries! */
+    g_wins[0] = &w1;
+    g_win_count = 1;
+    snapshot_live_win_geoms();
+    g_win_count = 0;
+    /* Second lookup consumes entry */
+    assert(take_saved_win_geom(0x1102f4u, &rx, &ry, &rw, &rh, &rmax) == 0);
+
+    assert(take_saved_win_geom(0x0b0668u, &rx, &ry, &rw, &rh, &rmax) == 1);
+    assert(rx == 2109 && ry == 281 && rw == 376 && rh == 410 && rmax == 1);
+
+    assert(take_saved_win_geom(0x8017au, &rx, &ry, &rw, &rh, &rmax) == 0);
+    unlink(path);
+}
+
 int main(void) {
     printf("Running nt-rail-client C unit tests...\n");
     RUN_TEST(test_shm_abi);
@@ -537,6 +599,8 @@ int main(void) {
     RUN_TEST(test_shm_mouse_raise_preserves_hwnd);
     RUN_TEST(test_child_overlay_classification);
     RUN_TEST(test_clip_uri_and_file_transfer);
+    RUN_TEST(test_auto_reconnect_policy);
+    RUN_TEST(test_geom_cache_save_restore_and_pid_guard);
     printf("All %d C unit tests passed.\n", g_passed);
     return 0;
 }

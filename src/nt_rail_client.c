@@ -117,6 +117,11 @@ int               g_wake_pipe[2] = { -1, -1 };
 volatile sig_atomic_t g_quit = 0;
 volatile int      g_got_handshake = 0;
 volatile int      g_exit_code = 0;
+int               g_reconnecting_state = 0;
+int64_t           g_reconnect_prune_at_ms = 0;
+int               g_shutting_down = 0;
+int               g_geom_cache_dirty = 0;
+int64_t           g_last_geom_save_ms = 0;
 
 char g_host[128] = "192.168.122.40";
 char g_user[128] = "dev";
@@ -386,6 +391,12 @@ int main(int argc, char **argv) {
     freerdp_settings_set_string(s, FreeRDP_Username, g_user);
     freerdp_settings_set_string(s, FreeRDP_Password, g_pass);
     freerdp_settings_set_bool(s, FreeRDP_IgnoreCertificate, TRUE);
+    freerdp_settings_set_bool(s, FreeRDP_AutoReconnectionEnabled, TRUE);
+    freerdp_settings_set_uint32(s, FreeRDP_AutoReconnectMaxRetries, 20);
+    freerdp_settings_set_bool(s, FreeRDP_TcpKeepAlive, TRUE);
+    freerdp_settings_set_uint32(s, FreeRDP_TcpKeepAliveDelay, 15);
+    freerdp_settings_set_uint32(s, FreeRDP_TcpKeepAliveInterval, 5);
+    freerdp_settings_set_uint32(s, FreeRDP_TcpKeepAliveRetries, 3);
     freerdp_settings_set_uint32(s, FreeRDP_DesktopWidth, (UINT32)g_scr_w);
     freerdp_settings_set_uint32(s, FreeRDP_DesktopHeight, (UINT32)g_scr_h);
     freerdp_settings_set_uint32(s, FreeRDP_DesktopScaleFactor, g_scale_pct);
@@ -441,6 +452,7 @@ int main(int argc, char **argv) {
                            g_shm_path, (double)NT_SHM_TOTAL_BYTES / (1024.0 * 1024.0));
                     fflush(stdout);
                     whitelist_register_exe(g_app);
+                    load_geom_cache_for_host();
                 }
             }
             if (!g_shm_hdr) { close(g_shm_fd); g_shm_fd = -1; }
@@ -493,6 +505,8 @@ int main(int argc, char **argv) {
         sync_video_targets_if_needed();
         poll_shm_frames();
         flush_pending_maps();
+        prune_stale_reconnecting_wins();
+        save_geom_cache_if_needed(0);
         poll_shm_ime();
         poll_shm_whitelist();
         poll_shm_cursor();
@@ -511,6 +525,8 @@ int main(int argc, char **argv) {
     }
 
     g_quit = 1;
+    g_shutting_down = 1;
+    save_geom_cache_if_needed(1);
     if (g_ctl_fd >= 0) { close(g_ctl_fd); g_ctl_fd = -1; }
     if (g_ctl_path[0]) {
         struct stat st;

@@ -119,6 +119,9 @@ static BOOL on_monitored_desktop(rdpContext *context, const WINDOW_ORDER_INFO *o
     return TRUE;
 }
 
+static int g_ever_connected = 0;
+static int g_is_reconnect   = 0;
+
 static UINT send_rail_init_sequence(RailClientContext *rail) {
     RAIL_HANDSHAKE_ORDER hs = { .buildNumber = 0x00001DB0 };
     UINT rc = rail->ClientHandshake(rail, &hs);
@@ -145,6 +148,17 @@ static UINT send_rail_init_sequence(RailClientContext *rail) {
     rc = rail->ClientSystemParam(rail, &sp);
     if (rc != CHANNEL_RC_OK) return rc;
 
+    g_got_handshake = 1;
+    if (g_is_reconnect) {
+        printf("[nt-rail] Reconnect handshake OK -> restoring existing Windows session without relaunching %s\n", g_app);
+        fflush(stdout);
+        QueueEvt ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = QEVT_RECONNECTED;
+        enqueue_evt(&ev);
+        return CHANNEL_RC_OK;
+    }
+
     RAIL_EXEC_ORDER exec;
     memset(&exec, 0, sizeof(exec));
     exec.flags = TS_RAIL_EXEC_FLAG_EXPAND_WORKINGDIRECTORY | TS_RAIL_EXEC_FLAG_EXPAND_ARGUMENTS;
@@ -152,7 +166,6 @@ static UINT send_rail_init_sequence(RailClientContext *rail) {
     exec.RemoteApplicationArguments = g_cmd[0] ? g_cmd : NULL;
     printf("[nt-rail] Handshake OK -> launching RemoteApp: %s %s\n", g_app, g_cmd);
     fflush(stdout);
-    g_got_handshake = 1;
     return rail->ClientExecute(rail, &exec);
 }
 
@@ -608,11 +621,21 @@ static BOOL on_post_connect(freerdp *instance) {
 
 static void on_post_disconnect(freerdp *instance) {
     NtRailContext *ntc = (NtRailContext *)instance->context;
+    PubSub_UnsubscribeChannelConnected(instance->context->pubSub, on_channel_connected);
     nt_clip_detach();
+    ntc->rail = NULL;
     if (ntc->gfx && instance->context->gdi) {
         gdi_graphics_pipeline_uninit(instance->context->gdi, ntc->gfx);
         ntc->gfx = NULL;
     }
+    pthread_mutex_lock(&g_surf_lock);
+    for (int i = 0; i < MAX_RAIL_WINS; i++) {
+        if (g_surfs[i].in_use && !g_surfs[i].from_vsock) {
+            free(g_surfs[i].pixels);
+            memset(&g_surfs[i], 0, sizeof(g_surfs[i]));
+        }
+    }
+    pthread_mutex_unlock(&g_surf_lock);
     gdi_free(instance);
 }
 
@@ -628,8 +651,30 @@ void nt_client_free(freerdp *instance, rdpContext *context) {
     (void)instance; (void)context;
 }
 
+int rail_should_auto_reconnect(UINT32 err, int ever_connected, int got_handshake) {
+    if (!ever_connected || !got_handshake) return 0;
+    UINT32 code = err & 0xFFFFu;
+    if (err == ERRINFO_LOGOFF_BY_USER || code == ERRINFO_LOGOFF_BY_USER) return 0;
+    if (err == ERRINFO_RPC_INITIATED_LOGOFF || code == ERRINFO_RPC_INITIATED_LOGOFF) return 0;
+    if (err == ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER || code == ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER) return 0;
+    if (err == ERRINFO_DISCONNECTED_BY_OTHER_CONNECTION || code == ERRINFO_DISCONNECTED_BY_OTHER_CONNECTION) return 0;
+    return 1;
+}
+
+static void sleep_interruptible_ms(int ms) {
+    int slept = 0;
+    while (!g_quit && slept < ms) {
+        int step = (ms - slept > 100) ? 100 : (ms - slept);
+        usleep((useconds_t)step * 1000u);
+        slept += step;
+    }
+}
+
 void *rdp_thread_proc(void *arg) {
     (void)arg;
+    g_ever_connected = 0;
+    g_is_reconnect = 0;
+
     if (!freerdp_connect(g_rdp)) {
         fprintf(stderr, "[nt-rail] freerdp_connect failed (err=0x%08x)\n",
                 freerdp_get_last_error(g_rdp->context));
@@ -637,22 +682,58 @@ void *rdp_thread_proc(void *arg) {
         enqueue_evt(&ev);
         return NULL;
     }
+    g_ever_connected = 1;
 
-    HANDLE handles[64];
-    while (!g_quit && !freerdp_shall_disconnect_context(g_rdp->context)) {
-        DWORD n = freerdp_get_event_handles(g_rdp->context, handles, 64);
-        if (n == 0) break;
-        DWORD status = WaitForMultipleObjects(n, handles, FALSE, 100);
-        if (status == WAIT_FAILED) break;
-        if (!freerdp_check_event_handles(g_rdp->context)) break;
-    }
+    for (;;) {
+        HANDLE handles[64];
+        while (!g_quit && !freerdp_shall_disconnect_context(g_rdp->context)) {
+            DWORD n = freerdp_get_event_handles(g_rdp->context, handles, 64);
+            if (n == 0) break;
+            DWORD status = WaitForMultipleObjects(n, handles, FALSE, 100);
+            if (status == WAIT_FAILED) break;
+            if (!freerdp_check_event_handles(g_rdp->context)) break;
+        }
 
-    if (!g_quit && !g_got_handshake) {
         UINT32 err = freerdp_get_last_error(g_rdp->context);
-        if (err == ERRINFO_LOGOFF_BY_USER || err == 0x0001000C) {
-            g_exit_code = 12;
+        if (g_quit || !rail_should_auto_reconnect(err, g_ever_connected, g_got_handshake)) {
+            if (!g_quit && !g_got_handshake) {
+                if (err == ERRINFO_LOGOFF_BY_USER || err == 0x0001000C) {
+                    g_exit_code = 12;
+                }
+            }
+            break;
+        }
+
+        fprintf(stderr, "[nt-rail] RDP transport dropped (err=0x%08x, e.g. host suspend/resume) -> preserving windows & auto-reconnecting...\n",
+                err);
+        fflush(stderr);
+        QueueEvt rev = { .type = QEVT_RECONNECTING };
+        enqueue_evt(&rev);
+
+        freerdp_disconnect_before_reconnect_context(g_rdp->context);
+        g_is_reconnect = 1;
+
+        int reconnected = 0;
+        for (int attempt = 1; attempt <= 30 && !g_quit; attempt++) {
+            int delay_ms = (attempt == 1) ? 400 : (attempt <= 4 ? 1000 : 2000);
+            sleep_interruptible_ms(delay_ms);
+            if (g_quit) break;
+            fprintf(stderr, "[nt-rail] Auto-reconnect attempt %d/30 to %s...\n", attempt, g_host);
+            fflush(stderr);
+            if (freerdp_reconnect(g_rdp)) {
+                reconnected = 1;
+                fprintf(stderr, "[nt-rail] Auto-reconnect succeeded on attempt %d!\n", attempt);
+                fflush(stderr);
+                break;
+            }
+        }
+        if (!reconnected) {
+            fprintf(stderr, "[nt-rail] Auto-reconnect exhausted; exiting.\n");
+            fflush(stderr);
+            break;
         }
     }
+
     freerdp_disconnect(g_rdp);
     QueueEvt ev = { .type = QEVT_DISCONNECTED };
     enqueue_evt(&ev);

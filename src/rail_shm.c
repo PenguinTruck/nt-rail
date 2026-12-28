@@ -414,7 +414,11 @@ void push_desired_geom(RailWin *rw, int x, int y, int w, int h, int maximized) {
         }
         if (slot >= 0) {
             NtShmDesiredGeom *dg = &g_shm_hdr->desired[slot];
+            uint32_t prev_gen = (dg->hwnd == rw->windowId)
+                                ? __atomic_load_n(&dg->gen, __ATOMIC_ACQUIRE)
+                                : 0u;
             uint32_t next_gen = rw->desired_gen + 1u;
+            if (prev_gen >= next_gen) next_gen = prev_gen + 1u;
             if (next_gen == 0) next_gen = 1u;
             dg->hwnd  = rw->windowId;
             dg->x     = x;
@@ -424,6 +428,7 @@ void push_desired_geom(RailWin *rw, int x, int y, int w, int h, int maximized) {
             dg->flags = maximized ? NT_SHM_STATE_MAXIMIZED : NT_SHM_STATE_NORMAL;
             rw->desired_gen = next_gen;
             __atomic_store_n(&dg->gen, next_gen, __ATOMIC_RELEASE);
+            g_geom_cache_dirty = 1;
             telem("SHM_PUSH_GEN wid=0x%x gen=%u (%d,%d %dx%d) max=%d",
                   rw->windowId, next_gen, x, y, w, h, maximized ? 1 : 0);
             return;

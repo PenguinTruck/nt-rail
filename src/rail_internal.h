@@ -83,6 +83,7 @@ typedef struct {
     Window   parent_xwin;          /* Owner's X11 Window when is_child_overlay == 1 */
     int      is_resizable;
     int      mapped;
+    int      reconnecting;         /* Preserved across RDP transport reconnect (host suspend/resume) */
     int      pending_map;          /* Defer XMapWindow until first real WGC/HiDef frame arrives */
     int      pending_map_activate; /* Send _NET_ACTIVE_WINDOW once deferred map fires */
     int64_t  pending_map_since_ms; /* Fallback timeout anchor */
@@ -159,8 +160,20 @@ enum {
     QEVT_MONITORED_DESKTOP = 6,
     QEVT_REPAINT           = 7,
     QEVT_SURF_REPAINT      = 8,
-    QEVT_DISCONNECTED      = 9
+    QEVT_DISCONNECTED      = 9,
+    QEVT_RECONNECTING      = 10,
+    QEVT_RECONNECTED       = 11
 };
+
+typedef struct {
+    uint32_t hwnd;
+    int32_t  x;
+    int32_t  y;
+    int32_t  w;
+    int32_t  h;
+    int32_t  maximized;
+    int32_t  valid;
+} SavedWinGeom;
 
 typedef struct {
     int      type;
@@ -327,6 +340,11 @@ extern int               g_wake_pipe[2];
 extern volatile sig_atomic_t g_quit;
 extern volatile int      g_got_handshake;
 extern volatile int      g_exit_code;
+extern int               g_reconnecting_state;
+extern int64_t           g_reconnect_prune_at_ms;
+extern int               g_shutting_down;
+extern int               g_geom_cache_dirty;
+extern int64_t           g_last_geom_save_ms;
 
 extern char g_host[128];
 extern char g_user[128];
@@ -396,6 +414,13 @@ void map_rail_win_now(RailWin *rw);
 void flush_pending_maps(void);
 void sync_child_overlays_pos(RailWin *ow);
 int  should_be_child_overlay(const RailWin *rw, const RailWin *ow);
+void snapshot_live_win_geoms(void);
+int  save_geom_cache_to_path(const char *path, uint32_t agent_pid);
+int  load_geom_cache_from_path(const char *path, uint32_t expected_agent_pid);
+void save_geom_cache_if_needed(int force);
+void load_geom_cache_for_host(void);
+int  take_saved_win_geom(uint32_t hwnd, int *x, int *y, int *w, int *h, int *maximized);
+void prune_stale_reconnecting_wins(void);
 void apply_win_create_update(const QueueEvt *ev);
 void materialize_and_sync_win(RailWin *rw, int is_new, uint32_t fieldFlags);
 void apply_queued_events(void);
@@ -427,6 +452,7 @@ void  sync_video_targets_if_needed(void);
 void *vsock_video_thread_proc(void *arg);
 BOOL  nt_client_new(freerdp *instance, rdpContext *context);
 void  nt_client_free(freerdp *instance, rdpContext *context);
+int   rail_should_auto_reconnect(UINT32 err, int ever_connected, int got_handshake);
 void *rdp_thread_proc(void *arg);
 int   parse_rail_ctl_exec(char *buf, char **out_exe, char **out_args);
 void  init_rail_ctl_socket(void);
