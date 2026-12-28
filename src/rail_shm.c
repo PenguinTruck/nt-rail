@@ -358,11 +358,14 @@ void poll_shm_frames(void) {
     }
 
     uint32_t gseq = __atomic_load_n(&g_shm_hdr->global_frame_seq, __ATOMIC_ACQUIRE);
-    int has_pending_map = 0;
+    int has_unpainted = 0;
     for (int i = 0; i < g_win_count; i++) {
-        if (g_wins[i]->pending_map) { has_pending_map = 1; break; }
+        if (g_wins[i]->pending_map || (g_wins[i]->mapped && g_wins[i]->shm_active_ms == 0)) {
+            has_unpainted = 1;
+            break;
+        }
     }
-    if (gseq == g_shm_last_global_seq && !has_pending_map) return;
+    if (gseq == g_shm_last_global_seq && !has_unpainted) return;
     g_shm_last_global_seq = gseq;
 
     int painted = 0;
@@ -373,7 +376,8 @@ void poll_shm_frames(void) {
         if (!wid) continue;
         RailWin *rw = find_by_wid(wid);
         if (!rw || (!rw->mapped && !rw->pending_map)) continue;
-        if (!rw->pending_map && sseq == g_shm_last_slot_seq[i]) continue;
+        int need_initial = (rw->pending_map || rw->shm_active_ms == 0);
+        if (!need_initial && sseq == g_shm_last_slot_seq[i]) continue;
         if (rw->is_child_overlay) {
             g_shm_last_slot_seq[i] = sseq;
             rw->shm_active_ms = now_ms();

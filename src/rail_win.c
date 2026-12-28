@@ -1164,13 +1164,31 @@ static void attach_rail_win_embed(RailWin *rw, Window parent_xid, int w, int h) 
     fflush(stdout);
 }
 
+static int ci_match_pattern_list(const char *hay, const char *patterns) {
+    if (!hay || !hay[0] || !patterns || !patterns[0]) return 0;
+    const char *p = patterns;
+    while (*p) {
+        const char *bar = strchr(p, '|');
+        size_t plen = bar ? (size_t)(bar - p) : strlen(p);
+        if (plen > 0 && plen < 64) {
+            char tok[64];
+            memcpy(tok, p, plen);
+            tok[plen] = '\0';
+            if (ci_contains_str(hay, tok)) return 1;
+        }
+        if (!bar) break;
+        p = bar + 1;
+    }
+    return 0;
+}
+
 int maybe_attach_rail_embed(RailWin *rw) {
     if (!rw || !rw->xwin || rw->is_popup || rw->is_child_overlay) return 0;
     if (g_embed_parent == None || !g_embed_class[0] || g_embed_w < 64 || g_embed_h < 64) return 0;
     if (rw->embed_parent == g_embed_parent) return 1;
-    if (ci_contains_str(rw->desktop_id, g_embed_class) ||
-        ci_contains_str(rw->app_class, g_embed_class) ||
-        ci_contains_str(rw->title, g_embed_class)) {
+    if (ci_match_pattern_list(rw->desktop_id, g_embed_class) ||
+        ci_match_pattern_list(rw->app_class, g_embed_class) ||
+        ci_match_pattern_list(rw->title, g_embed_class)) {
         attach_rail_win_embed(rw, g_embed_parent, g_embed_w, g_embed_h);
         return 1;
     }
@@ -1926,6 +1944,9 @@ void materialize_and_sync_win(RailWin *rw, int is_new, uint32_t fieldFlags) {
         if (rw->mapped && (is_new || !shm_agent_alive() || rw->shm_active_ms == 0)) {
             paint_rail_win(rw);
         }
+    }
+    if (rw->mapped && rw->embed_parent == None) {
+        maybe_attach_rail_embed(rw);
     }
     XFlush(g_dpy);
 }
