@@ -632,6 +632,27 @@ static void test_portal_open_url_validation(void) {
     assert(parse_portal_open_url(msg3, &u) == 0);
 }
 
+static void test_embed_ctl_parser(void) {
+    char cls[64] = "";
+    unsigned long xid = 0;
+    int w = 0, h = 0;
+    assert(parse_rail_ctl_embed("EMBED\tnt-win-systemsettings\t0x8c00077\t920\t740\n", cls, sizeof(cls), &xid, &w, &h) == 1);
+    assert(strcmp(cls, "nt-win-systemsettings") == 0 && xid == 0x8c00077ul && w == 920 && h == 740);
+    assert(parse_rail_ctl_embed("EMBED\t\t0x8c00077\t920\t740\n", cls, sizeof(cls), &xid, &w, &h) == 0);
+    assert(parse_rail_ctl_embed("EMBED\tfoo\t0x0\t920\t740\n", cls, sizeof(cls), &xid, &w, &h) == 0);
+    assert(parse_rail_ctl_embed("EMBED\tfoo\t0x123\t10\t740\n", cls, sizeof(cls), &xid, &w, &h) == 0);
+
+    xid = 0; w = 0; h = 0;
+    assert(parse_rail_ctl_embed_resize("EMBED_RESIZE\t8c00077\t1000\t800\n", &xid, &w, &h) == 1);
+    assert(xid == 0x8c00077ul && w == 1000 && h == 800);
+    assert(parse_rail_ctl_embed_resize("EMBED_RESIZE\t0\t1000\t800\n", &xid, &w, &h) == 0);
+
+    xid = 0;
+    assert(parse_rail_ctl_unembed("UNEMBED\t0x8c00077\n", &xid) == 1);
+    assert(xid == 0x8c00077ul);
+    assert(parse_rail_ctl_unembed("UNEMBED\t0\n", &xid) == 0);
+}
+
 int main(void) {
     printf("Running nt-rail-client C unit tests...\n");
     RUN_TEST(test_shm_abi);
@@ -649,6 +670,7 @@ int main(void) {
     RUN_TEST(test_geom_cache_save_restore_and_pid_guard);
     RUN_TEST(test_vsock_session_key_and_bridge_lifecycle);
     RUN_TEST(test_portal_open_url_validation);
+    RUN_TEST(test_embed_ctl_parser);
     printf("All %d C unit tests passed.\n", g_passed);
     return 0;
 }

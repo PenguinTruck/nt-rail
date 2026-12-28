@@ -1141,6 +1141,48 @@ void init_rail_ctl_socket(void) {
     }
 }
 
+int parse_rail_ctl_embed(const char *buf, char *cls_out, size_t cls_sz,
+                         unsigned long *parent_out, int *w_out, int *h_out) {
+    if (!buf || strncmp(buf, "EMBED\t", 6) != 0 || !cls_out || cls_sz < 2 || !parent_out || !w_out || !h_out)
+        return 0;
+    const char *p = buf + 6;
+    const char *t1 = strchr(p, '\t');
+    if (!t1 || t1 == p) return 0;
+    size_t clen = (size_t)(t1 - p);
+    if (clen >= cls_sz) clen = cls_sz - 1;
+    memcpy(cls_out, p, clen);
+    cls_out[clen] = '\0';
+    unsigned long xid = 0;
+    int w = 0, h = 0;
+    if (sscanf(t1 + 1, "%lx\t%d\t%d", &xid, &w, &h) != 3) return 0;
+    if (xid == 0 || w < 64 || h < 64 || w > 8192 || h > 8192) return 0;
+    *parent_out = xid;
+    *w_out = w;
+    *h_out = h;
+    return 1;
+}
+
+int parse_rail_ctl_embed_resize(const char *buf, unsigned long *parent_out, int *w_out, int *h_out) {
+    if (!buf || strncmp(buf, "EMBED_RESIZE\t", 13) != 0 || !parent_out || !w_out || !h_out)
+        return 0;
+    unsigned long xid = 0;
+    int w = 0, h = 0;
+    if (sscanf(buf + 13, "%lx\t%d\t%d", &xid, &w, &h) != 3) return 0;
+    if (xid == 0 || w < 64 || h < 64 || w > 8192 || h > 8192) return 0;
+    *parent_out = xid;
+    *w_out = w;
+    *h_out = h;
+    return 1;
+}
+
+int parse_rail_ctl_unembed(const char *buf, unsigned long *parent_out) {
+    if (!buf || strncmp(buf, "UNEMBED\t", 8) != 0 || !parent_out) return 0;
+    unsigned long xid = 0;
+    if (sscanf(buf + 8, "%lx", &xid) != 1 || xid == 0) return 0;
+    *parent_out = xid;
+    return 1;
+}
+
 void poll_rail_ctl_socket(void) {
     if (g_ctl_fd < 0) return;
     for (;;) {
@@ -1153,8 +1195,17 @@ void poll_rail_ctl_socket(void) {
         const char *reply = "ERR\n";
         if (n > 0) {
             buf[n] = '\0';
+            char emb_cls[64];
+            unsigned long emb_xid = 0;
+            int emb_w = 0, emb_h = 0;
             char *exe = NULL, *args = NULL;
-            if (parse_rail_ctl_exec(buf, &exe, &args) && g_got_handshake &&
+            if (parse_rail_ctl_embed(buf, emb_cls, sizeof(emb_cls), &emb_xid, &emb_w, &emb_h)) {
+                if (rail_embed_register(emb_cls, (Window)emb_xid, emb_w, emb_h)) reply = "OK\n";
+            } else if (parse_rail_ctl_embed_resize(buf, &emb_xid, &emb_w, &emb_h)) {
+                if (rail_embed_resize((Window)emb_xid, emb_w, emb_h)) reply = "OK\n";
+            } else if (parse_rail_ctl_unembed(buf, &emb_xid)) {
+                if (rail_embed_release((Window)emb_xid)) reply = "OK\n";
+            } else if (parse_rail_ctl_exec(buf, &exe, &args) && g_got_handshake &&
                 g_ctx && g_ctx->rail && g_ctx->rail->ClientExecute) {
                 whitelist_register_exe(exe);
                 RAIL_EXEC_ORDER exec;

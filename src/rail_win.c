@@ -1108,6 +1108,137 @@ void apply_win_app_class(RailWin *rw) {
     XSetClassHint(g_dpy, rw->xwin, &ch);
     snprintf(rw->app_class, sizeof(rw->app_class), "%s", exe);
     sync_win_icon_and_desktop(rw, 0);
+    maybe_attach_rail_embed(rw);
+}
+
+static int ci_contains_str(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static void attach_rail_win_embed(RailWin *rw, Window parent_xid, int w, int h) {
+    if (!rw || !rw->xwin || parent_xid == None || w < 64 || h < 64) return;
+    if (rw->embed_parent == parent_xid && rw->embed_w == w && rw->embed_h == h && rw->mapped) return;
+    if (rw->mapped && rw->embed_parent != parent_xid) {
+        XUnmapWindow(g_dpy, rw->xwin);
+    }
+    rw->embed_parent = parent_xid;
+    rw->embed_w = w;
+    rw->embed_h = h;
+    rw->in_local_move = 0;
+    rw->in_wm_grab = 0;
+    rw->wm_maximized = 0;
+    rw->pending_map = 0;
+    rw->pending_map_activate = 0;
+
+    XReparentWindow(g_dpy, rw->xwin, parent_xid, 0, 0);
+    XMoveResizeWindow(g_dpy, rw->xwin, 0, 0, (unsigned)w, (unsigned)h);
+    XMapWindow(g_dpy, rw->xwin);
+    rw->mapped = 1;
+    rw->x11_x = 0;
+    rw->x11_y = 0;
+    rw->x11_w = w;
+    rw->x11_h = h;
+    g_vid_targets_dirty = 1;
+
+    int rx = g_work_x + 80, ry = g_work_y + 80;
+    Window child = None;
+    if (XTranslateCoordinates(g_dpy, parent_xid, g_root, 0, 0, &rx, &ry, &child)) {
+        if (rx < g_work_x) rx = g_work_x;
+        if (ry < g_work_y) ry = g_work_y;
+    }
+    push_desired_geom(rw, rx, ry, w, h, 0);
+    paint_rail_win(rw);
+    XFlush(g_dpy);
+    printf("[nt-rail] Embedded wid=0x%x ('%s' / %s) into host widget 0x%lx (%dx%d)\n",
+           rw->windowId, rw->title, rw->desktop_id, (unsigned long)parent_xid, w, h);
+    fflush(stdout);
+}
+
+int maybe_attach_rail_embed(RailWin *rw) {
+    if (!rw || !rw->xwin || rw->is_popup || rw->is_child_overlay) return 0;
+    if (g_embed_parent == None || !g_embed_class[0] || g_embed_w < 64 || g_embed_h < 64) return 0;
+    if (rw->embed_parent == g_embed_parent) return 1;
+    if (ci_contains_str(rw->desktop_id, g_embed_class) ||
+        ci_contains_str(rw->app_class, g_embed_class) ||
+        ci_contains_str(rw->title, g_embed_class)) {
+        attach_rail_win_embed(rw, g_embed_parent, g_embed_w, g_embed_h);
+        return 1;
+    }
+    return 0;
+}
+
+int rail_embed_register(const char *wm_class, Window parent_xid, int w, int h) {
+    if (!wm_class || !wm_class[0] || parent_xid == None || w < 64 || h < 64) return 0;
+    snprintf(g_embed_class, sizeof(g_embed_class), "%s", wm_class);
+    g_embed_parent = parent_xid;
+    g_embed_w = w;
+    g_embed_h = h;
+    for (int i = 0; i < g_win_count; i++) {
+        if (maybe_attach_rail_embed(g_wins[i])) break;
+    }
+    return 1;
+}
+
+int rail_embed_resize(Window parent_xid, int w, int h) {
+    if (parent_xid == None || w < 64 || h < 64) return 0;
+    if (g_embed_parent == parent_xid) {
+        g_embed_w = w;
+        g_embed_h = h;
+    }
+    int resized = 0;
+    for (int i = 0; i < g_win_count; i++) {
+        RailWin *rw = g_wins[i];
+        if (rw->embed_parent != parent_xid || !rw->xwin) continue;
+        rw->embed_w = w;
+        rw->embed_h = h;
+        rw->x11_w = w;
+        rw->x11_h = h;
+        XMoveResizeWindow(g_dpy, rw->xwin, 0, 0, (unsigned)w, (unsigned)h);
+        int tx = (rw->vis_x >= g_work_x) ? rw->vis_x : (g_work_x + 80);
+        int ty = (rw->vis_y >= g_work_y) ? rw->vis_y : (g_work_y + 80);
+        push_desired_geom(rw, tx, ty, w, h, 0);
+        paint_rail_win(rw);
+        resized = 1;
+    }
+    if (resized) XFlush(g_dpy);
+    return 1;
+}
+
+int rail_embed_release(Window parent_xid) {
+    if (parent_xid == None) return 0;
+    if (g_embed_parent == parent_xid) {
+        g_embed_parent = None;
+        g_embed_class[0] = '\0';
+        g_embed_w = 0;
+        g_embed_h = 0;
+    }
+    int detached = 0;
+    for (int i = 0; i < g_win_count; i++) {
+        RailWin *rw = g_wins[i];
+        if (rw->embed_parent != parent_xid || !rw->xwin) continue;
+        rw->embed_parent = None;
+        rw->embed_w = 0;
+        rw->embed_h = 0;
+        rw->mapped = 0;
+        XUnmapWindow(g_dpy, rw->xwin);
+        XReparentWindow(g_dpy, rw->xwin, g_root, 0, 0);
+        detached = 1;
+        printf("[nt-rail] Detached embedded wid=0x%x from host widget 0x%lx\n",
+               rw->windowId, (unsigned long)parent_xid);
+        fflush(stdout);
+    }
+    if (detached) XSync(g_dpy, False);
+    return 1;
 }
 
 #define NT_GEOM_CACHE_MAGIC   0x4E544743u /* "NTGC" */
@@ -1478,6 +1609,7 @@ static int has_ready_shm_or_hidef_frame(uint32_t wid) {
 
 void map_rail_win_now(RailWin *rw) {
     if (!rw || !rw->xwin || rw->mapped) return;
+    if (maybe_attach_rail_embed(rw)) return;
     XMapWindow(g_dpy, rw->xwin);
     rw->mapped = 1;
     rw->pending_map = 0;
@@ -1719,7 +1851,7 @@ void materialize_and_sync_win(RailWin *rw, int is_new, uint32_t fieldFlags) {
 
         /* Titlebar double-click (WM_NCLBUTTONDBLCLK) fires on the 2nd ButtonPress while
          * btn1_is_down == 1; allow show_changed whenever not dragging and not in_flight. */
-        if (!rw->is_popup && (is_new || (!rw->in_local_move && !in_flight && show_changed))) {
+        if (!rw->is_popup && rw->embed_parent == None && (is_new || (!rw->in_local_move && !in_flight && show_changed))) {
             int win_max = (rw->showState == WINDOW_SHOW_MAXIMIZED) ? 1 : 0;
             if (win_max != rw->wm_maximized) {
                 rw->desired_maximized = win_max;
@@ -1727,7 +1859,19 @@ void materialize_and_sync_win(RailWin *rw, int is_new, uint32_t fieldFlags) {
             }
         }
 
-        if (rw->is_child_overlay && ow_parent && ow_parent->xwin) {
+        if (rw->embed_parent != None) {
+            /* Natively embedded inside an external host widget (e.g. Qt QWidget):
+             * always stay pinned at (0, 0) with the host container's physical size. */
+            if (rw->embed_w >= 64 && rw->embed_h >= 64 &&
+                (rw->x11_x != 0 || rw->x11_y != 0 || rw->x11_w != rw->embed_w || rw->x11_h != rw->embed_h)) {
+                rw->x11_x = 0;
+                rw->x11_y = 0;
+                rw->x11_w = rw->embed_w;
+                rw->x11_h = rw->embed_h;
+                XMoveResizeWindow(g_dpy, rw->xwin, 0, 0,
+                                  (unsigned)rw->embed_w, (unsigned)rw->embed_h);
+            }
+        } else if (rw->is_child_overlay && ow_parent && ow_parent->xwin) {
             int nrx = rw->vis_x - ow_parent->vis_x;
             int nry = rw->vis_y - ow_parent->vis_y;
             if (is_new || nrx != rw->rel_x || nry != rw->rel_y ||
@@ -1769,7 +1913,7 @@ void materialize_and_sync_win(RailWin *rw, int is_new, uint32_t fieldFlags) {
             }
             if (rw->mapped && rw->is_popup && g_active_is_rail) XRaiseWindow(g_dpy, rw->xwin);
         }
-        if (rw->mapped && !rw->is_popup && g_cursor_park_mode == NT_PARK_MONITOR && g_park_mon_w > 0 &&
+        if (rw->mapped && !rw->is_popup && rw->embed_parent == None && g_cursor_park_mode == NT_PARK_MONITOR && g_park_mon_w > 0 &&
             rw->vis_x >= g_park_mon_x && rw->vis_x < g_park_mon_x + g_park_mon_w &&
             rw->vis_y >= g_park_mon_y && rw->vis_y < g_park_mon_y + g_park_mon_h) {
             /* Rescue any Windows window accidentally placed inside the 200x200 parking monitor */

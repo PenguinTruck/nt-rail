@@ -641,6 +641,7 @@ void process_x11_events(void) {
                 break;
 
             case ConfigureNotify: {
+                if (rw->embed_parent != None) break;
                 XEvent next;
                 while (XPending(g_dpy) > 0) {
                     XPeekEvent(g_dpy, &next);
@@ -735,6 +736,13 @@ void process_x11_events(void) {
                     }
                     break;
                 }
+                if (rw->embed_parent != None) {
+                    /* Native embedded widget: use local (x, y) relative to rw->xwin so mouse
+                     * input stays 100% pixel-exact even as the host Qt window moves with 0 lag. */
+                    send_mouse_event_fast(rw->vis_x + ev.xmotion.x, rw->vis_y + ev.xmotion.y,
+                                          NT_SHM_MOUSE_MOVE, 0);
+                    break;
+                }
                 if (!rw->is_popup && rw->btn1_is_down && (ev.xmotion.state & Button1Mask)) {
                     int dx = abs(ev.xmotion.x_root - rw->btn1_down_rx);
                     int dy = abs(ev.xmotion.y_root - rw->btn1_down_ry);
@@ -812,6 +820,25 @@ void process_x11_events(void) {
                           ev.type == ButtonPress ? "DOWN" : "UP", rw->windowId, btn, ev.xbutton.state,
                           ev.xbutton.x, ev.xbutton.y, ev.xbutton.x_root, ev.xbutton.y_root,
                           rw->vis_x, rw->vis_y, rw->x11_x, rw->x11_y, rw->in_local_move);
+                }
+                if (rw->embed_parent != None) {
+                    int egx = rw->vis_x + ev.xbutton.x;
+                    int egy = rw->vis_y + ev.xbutton.y;
+                    if (btn == 4 || btn == 5) {
+                        if (ev.type == ButtonPress) {
+                            send_mouse_event_fast(egx, egy, NT_SHM_MOUSE_WHEEL, btn == 4 ? 120 : -120);
+                        }
+                    } else if (btn >= 1 && btn <= 3) {
+                        if (ev.type == ButtonPress) {
+                            XSetInputFocus(g_dpy, rw->xwin, RevertToParent, CurrentTime);
+                            send_mouse_event_fast((int)(int32_t)rw->windowId, 0, NT_SHM_MOUSE_RAISE, 1);
+                        }
+                        g_held_btns[btn] = (ev.type == ButtonPress) ? 1 : 0;
+                        send_mouse_event_fast(egx, egy,
+                                              (ev.type == ButtonPress) ? NT_SHM_MOUSE_DOWN : NT_SHM_MOUSE_UP,
+                                              (int16_t)btn);
+                    }
+                    break;
                 }
                 if (ev.type == ButtonPress && btn >= 1 && btn <= 3) {
                     rw->drag_off_x = rw->vis_x - rw->x11_x;

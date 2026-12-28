@@ -102,6 +102,10 @@ NtRailXwinMap  *g_xwin_map = NULL;
 int             g_ctl_fd = -1;
 char            g_ctl_path[108] = "";
 ino_t           g_ctl_ino = 0;
+char            g_embed_class[64] = "";
+Window          g_embed_parent = None;
+int             g_embed_w = 0;
+int             g_embed_h = 0;
 
 freerdp          *g_rdp = NULL;
 NtRailContext    *g_ctx = NULL;

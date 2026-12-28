@@ -85,6 +85,8 @@ typedef struct {
     int      awaiting_owner;       /* Wait for owner->xwin before materializing owned layered overlay */
     int      rel_x, rel_y;         /* Position relative to parent_xwin when is_child_overlay == 1 */
     Window   parent_xwin;          /* Owner's X11 Window when is_child_overlay == 1 */
+    Window   embed_parent;         /* External host widget XID (e.g. Qt QWidget) when natively embedded */
+    int      embed_w, embed_h;     /* Host container physical size while embedded */
     int      is_resizable;
     int      mapped;
     int      reconnecting;         /* Preserved across RDP transport reconnect (host suspend/resume) */
@@ -334,6 +336,10 @@ extern NtRailXwinMap  *g_xwin_map;
 extern int             g_ctl_fd;
 extern char            g_ctl_path[108];
 extern ino_t           g_ctl_ino;
+extern char            g_embed_class[64];
+extern Window          g_embed_parent;
+extern int             g_embed_w;
+extern int             g_embed_h;
 
 extern freerdp          *g_rdp;
 extern NtRailContext    *g_ctx;
@@ -459,6 +465,13 @@ void  nt_client_free(freerdp *instance, rdpContext *context);
 int   rail_should_auto_reconnect(UINT32 err, int ever_connected, int got_handshake);
 void *rdp_thread_proc(void *arg);
 int   parse_rail_ctl_exec(char *buf, char **out_exe, char **out_args);
+int   parse_rail_ctl_embed(const char *buf, char *cls_out, size_t cls_sz, unsigned long *parent_out, int *w_out, int *h_out);
+int   parse_rail_ctl_embed_resize(const char *buf, unsigned long *parent_out, int *w_out, int *h_out);
+int   parse_rail_ctl_unembed(const char *buf, unsigned long *parent_out);
+int   rail_embed_register(const char *wm_class, Window parent_xid, int w, int h);
+int   rail_embed_resize(Window parent_xid, int w, int h);
+int   rail_embed_release(Window parent_xid);
+int   maybe_attach_rail_embed(RailWin *rw);
 void  init_rail_ctl_socket(void);
 void  poll_rail_ctl_socket(void);
 void  rail_session_key(char *out, size_t out_sz);
