@@ -1,5 +1,5 @@
 #include "../src/rail_internal.h"
-#include "../nt_clip_files.h"
+#include "../src/nt_clip_files.h"
 #include <assert.h>
 #include <winpr/file.h>
 #include <winpr/shell.h>
@@ -410,7 +410,7 @@ static void test_clip_uri_and_file_transfer(void) {
     const char *orig = "/home/user/nacho voice/nacho_よなか_繁體.mp3";
     char enc[1024], dec[1024];
     assert(nt_uri_encode_file_path(orig, enc, sizeof(enc)) == 1);
-    assert(strncmp(enc, "file:///home/user/nacho%20voice/", 38) == 0);
+    assert(strncmp(enc, "file:///home/user/nacho%20voice/", strlen("file:///home/user/nacho%20voice/")) == 0);
     assert(nt_uri_decode_file_path(enc, dec, sizeof(dec)) == 1);
     assert(strcmp(dec, orig) == 0);
 
