@@ -534,7 +534,9 @@ static void test_auto_reconnect_policy(void) {
     assert(rail_should_auto_reconnect(0x00000000u, 1, 1) == 1);
     assert(rail_should_auto_reconnect(ERRINFO_IDLE_TIMEOUT, 1, 1) == 1);
 
-    /* Must NOT auto-reconnect on explicit user logoff or takeover */
+    /* Must NOT auto-reconnect on explicit user logoff or session takeover */
+    assert(rail_should_auto_reconnect(ERRINFO_RPC_INITIATED_DISCONNECT, 1, 1) == 0);
+    assert(rail_should_auto_reconnect(0x00010001u, 1, 1) == 0);
     assert(rail_should_auto_reconnect(ERRINFO_LOGOFF_BY_USER, 1, 1) == 0);
     assert(rail_should_auto_reconnect(0x0001000Cu, 1, 1) == 0);
     assert(rail_should_auto_reconnect(ERRINFO_RPC_INITIATED_LOGOFF, 1, 1) == 0);

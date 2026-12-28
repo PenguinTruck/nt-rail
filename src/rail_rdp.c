@@ -657,6 +657,7 @@ void nt_client_free(freerdp *instance, rdpContext *context) {
 int rail_should_auto_reconnect(UINT32 err, int ever_connected, int got_handshake) {
     if (!ever_connected || !got_handshake) return 0;
     UINT32 code = err & 0xFFFFu;
+    if (err == ERRINFO_RPC_INITIATED_DISCONNECT || code == ERRINFO_RPC_INITIATED_DISCONNECT) return 0;
     if (err == ERRINFO_LOGOFF_BY_USER || code == ERRINFO_LOGOFF_BY_USER) return 0;
     if (err == ERRINFO_RPC_INITIATED_LOGOFF || code == ERRINFO_RPC_INITIATED_LOGOFF) return 0;
     if (err == ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER || code == ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER) return 0;
@@ -717,11 +718,13 @@ void *rdp_thread_proc(void *arg) {
         g_is_reconnect = 1;
 
         int reconnected = 0;
+        char target_key[48];
+        rail_session_key(target_key, sizeof(target_key));
         for (int attempt = 1; attempt <= 30 && !g_quit; attempt++) {
             int delay_ms = (attempt == 1) ? 400 : (attempt <= 4 ? 1000 : 2000);
             sleep_interruptible_ms(delay_ms);
             if (g_quit) break;
-            fprintf(stderr, "[nt-rail] Auto-reconnect attempt %d/30 to %s...\n", attempt, g_host);
+            fprintf(stderr, "[nt-rail] Auto-reconnect attempt %d/30 to %s...\n", attempt, target_key);
             fflush(stderr);
             if (freerdp_reconnect(g_rdp)) {
                 reconnected = 1;
