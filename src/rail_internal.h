@@ -20,6 +20,7 @@
 #include <sys/shm.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <netinet/in.h>
@@ -465,5 +466,9 @@ void  poll_rail_ctl_socket(void);
 void  rail_session_key(char *out, size_t out_sz);
 int   start_vsock_rdp_bridge(uint32_t cid, uint32_t port, uint16_t *out_local_port);
 void  stop_vsock_rdp_bridge(void);
+int   rail_validate_open_url(const char *url);
+int   parse_portal_open_url(char *buf, char **out_url);
+void  start_portal_vsock_listener(void);
+void  stop_portal_vsock_listener(void);
 
 #endif /* NT_RAIL_INTERNAL_H */

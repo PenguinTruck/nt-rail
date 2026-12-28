@@ -605,6 +605,33 @@ static void test_vsock_session_key_and_bridge_lifecycle(void) {
     g_vsock_cid = 0;
 }
 
+static void test_portal_open_url_validation(void) {
+    /* Allowed schemes (case-insensitive) */
+    assert(rail_validate_open_url("https://github.com/PenguinTruck") == 1);
+    assert(rail_validate_open_url("HTTP://example.com/a?b=1&c=2#frag") == 1);
+    assert(rail_validate_open_url("mailto:test@example.com") == 1);
+
+    /* Disallowed schemes & injection attempts MUST be rejected */
+    assert(rail_validate_open_url("file:///etc/passwd") == 0);
+    assert(rail_validate_open_url("javascript:alert(1)") == 0);
+    assert(rail_validate_open_url("smb://127.0.0.1/share") == 0);
+    assert(rail_validate_open_url("-https://evil.example") == 0);
+    assert(rail_validate_open_url("https://example.com/\nfoo") == 0);
+    assert(rail_validate_open_url("https://example.com/\tfoo") == 0);
+    assert(rail_validate_open_url("") == 0);
+
+    char msg1[] = "OPEN_URL\thttps://github.com/PenguinTruck\n";
+    char *u = NULL;
+    assert(parse_portal_open_url(msg1, &u) == 1);
+    assert(u && strcmp(u, "https://github.com/PenguinTruck") == 0);
+
+    char msg2[] = "OPEN_URL\tfile:///etc/shadow\n";
+    assert(parse_portal_open_url(msg2, &u) == 0);
+
+    char msg3[] = "EXEC\t/bin/sh\n";
+    assert(parse_portal_open_url(msg3, &u) == 0);
+}
+
 int main(void) {
     printf("Running nt-rail-client C unit tests...\n");
     RUN_TEST(test_shm_abi);
@@ -621,6 +648,7 @@ int main(void) {
     RUN_TEST(test_auto_reconnect_policy);
     RUN_TEST(test_geom_cache_save_restore_and_pid_guard);
     RUN_TEST(test_vsock_session_key_and_bridge_lifecycle);
+    RUN_TEST(test_portal_open_url_validation);
     printf("All %d C unit tests passed.\n", g_passed);
     return 0;
 }

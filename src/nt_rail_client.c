@@ -277,6 +277,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--user") == 0 && i + 1 < argc) strncpy(g_user, argv[++i], sizeof(g_user) - 1);
         else if (strcmp(argv[i], "--pass") == 0 && i + 1 < argc) strncpy(g_pass, argv[++i], sizeof(g_pass) - 1);
         else if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) strncpy(g_app, argv[++i], sizeof(g_app) - 1);
+        else if (strcmp(argv[i], "--attach") == 0) { g_app[0] = '\0'; g_cmd[0] = '\0'; }
         else if (strcmp(argv[i], "--cmd") == 0 && i + 1 < argc) strncpy(g_cmd, argv[++i], sizeof(g_cmd) - 1);
         else if (strcmp(argv[i], "--no-vsock-video") == 0) g_enable_vsock_video = 0;
         else if (strcmp(argv[i], "--no-shm") == 0) g_enable_shm_video = 0;
@@ -487,6 +488,7 @@ int main(int argc, char **argv) {
     pthread_t rdp_th;
     pthread_create(&rdp_th, NULL, rdp_thread_proc, NULL);
     init_rail_ctl_socket();
+    start_portal_vsock_listener();
 
     int x11_fd = ConnectionNumber(g_dpy);
     while (!g_quit) {
@@ -556,6 +558,7 @@ int main(int argc, char **argv) {
     if (g_vid_client_fd >= 0) shutdown(g_vid_client_fd, SHUT_RDWR);
     pthread_mutex_unlock(&g_vid_send_lock);
     pthread_join(rdp_th, NULL);
+    stop_portal_vsock_listener();
     stop_vsock_rdp_bridge();
     if (vid_started) pthread_join(vid_th, NULL);
     while (g_win_count > 0) destroy_rail_win(g_wins[0]->windowId);

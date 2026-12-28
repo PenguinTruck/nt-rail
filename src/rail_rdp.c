@@ -149,13 +149,16 @@ static UINT send_rail_init_sequence(RailClientContext *rail) {
     if (rc != CHANNEL_RC_OK) return rc;
 
     g_got_handshake = 1;
-    if (g_is_reconnect) {
-        printf("[nt-rail] Reconnect handshake OK -> restoring existing Windows session without relaunching %s\n", g_app);
+    if (g_is_reconnect || !g_app[0]) {
+        printf("[nt-rail] %s handshake OK -> attaching to existing Windows session\n",
+               g_is_reconnect ? "Reconnect" : "Attach");
         fflush(stdout);
-        QueueEvt ev;
-        memset(&ev, 0, sizeof(ev));
-        ev.type = QEVT_RECONNECTED;
-        enqueue_evt(&ev);
+        if (g_is_reconnect) {
+            QueueEvt ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = QEVT_RECONNECTED;
+            enqueue_evt(&ev);
+        }
         return CHANNEL_RC_OK;
     }
 
@@ -950,6 +953,161 @@ void stop_vsock_rdp_bridge(void) {
         g_bridge_srv_fd = -1;
     }
     pthread_join(g_bridge_th, NULL);
+}
+
+/* ==================== AF_VSOCK OpenURI Portal (Windows -> Linux Default Browser) ==================== */
+
+#define NT_PORTAL_VSOCK_PORT 5680u
+#define NT_PORTAL_MAX_URL    4096
+
+static int       g_portal_srv_fd  = -1;
+static int       g_portal_running = 0;
+static pthread_t g_portal_th;
+
+static int portal_has_prefix_ci(const char *s, const char *prefix) {
+    while (*prefix) {
+        if (!*s || tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) return 0;
+        s++;
+        prefix++;
+    }
+    return 1;
+}
+
+int rail_validate_open_url(const char *url) {
+    if (!url || !url[0] || url[0] == '-') return 0;
+    size_t len = strlen(url);
+    if (len == 0 || len > NT_PORTAL_MAX_URL) return 0;
+    if (!portal_has_prefix_ci(url, "http://") &&
+        !portal_has_prefix_ci(url, "https://") &&
+        !portal_has_prefix_ci(url, "mailto:")) {
+        return 0;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)url[i];
+        if (c < 0x20 || c == 0x7F) return 0;
+    }
+    return 1;
+}
+
+int parse_portal_open_url(char *buf, char **out_url) {
+    if (out_url) *out_url = NULL;
+    if (!buf) return 0;
+    size_t n = strlen(buf);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+    if (strncmp(buf, "OPEN_URL\t", 9) != 0) return 0;
+    char *url = buf + 9;
+    if (!rail_validate_open_url(url)) return 0;
+    if (out_url) *out_url = url;
+    return 1;
+}
+
+static int spawn_linux_browser_url(const char *url) {
+    if (!rail_validate_open_url(url)) return 0;
+    /* Double-fork so xdg-open / browser never leaves zombies and never invokes a shell */
+    pid_t p1 = fork();
+    if (p1 < 0) return 0;
+    if (p1 == 0) {
+        setsid();
+        pid_t p2 = fork();
+        if (p2 == 0) {
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > 2) close(devnull);
+            }
+            char *const argv[] = { "xdg-open", (char *)url, NULL };
+            execvp("xdg-open", argv);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    int st = 0;
+    (void)waitpid(p1, &st, 0);
+    return 1;
+}
+
+static void *portal_vsock_thread_proc(void *arg) {
+    (void)arg;
+    while (!g_quit && g_portal_running && g_portal_srv_fd >= 0) {
+        struct pollfd pfd = { .fd = g_portal_srv_fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, 250);
+        if (pr <= 0) continue;
+        struct sockaddr_vm peer;
+        socklen_t plen = sizeof(peer);
+        int cfd = accept4(g_portal_srv_fd, (struct sockaddr *)&peer, &plen, SOCK_CLOEXEC);
+        if (cfd < 0) continue;
+
+        struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        char buf[NT_PORTAL_MAX_URL + 64];
+        size_t tot = 0;
+        while (tot + 1 < sizeof(buf)) {
+            ssize_t r = recv(cfd, buf + tot, sizeof(buf) - 1 - tot, 0);
+            if (r <= 0) break;
+            tot += (size_t)r;
+            if (memchr(buf, '\n', tot) != NULL) break;
+        }
+        buf[tot] = '\0';
+
+        const char *reply = "ERR\n";
+        char *url = NULL;
+        if (parse_portal_open_url(buf, &url)) {
+            printf("[nt-portal] Opening Windows URL in Linux browser (cid=%u): %s\n",
+                   peer.svm_cid, url);
+            fflush(stdout);
+            if (spawn_linux_browser_url(url)) {
+                reply = "OK\n";
+            }
+        } else if (tot > 0) {
+            fprintf(stderr, "[nt-portal] Rejected disallowed URL request from cid=%u\n",
+                    peer.svm_cid);
+            fflush(stderr);
+        }
+        (void)send(cfd, reply, strlen(reply), MSG_NOSIGNAL);
+        close(cfd);
+    }
+    return NULL;
+}
+
+void start_portal_vsock_listener(void) {
+    int s = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return;
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_vm sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.svm_family = AF_VSOCK;
+    sa.svm_cid    = VMADDR_CID_ANY;
+    sa.svm_port   = NT_PORTAL_VSOCK_PORT;
+    if (bind(s, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(s, 8) != 0) {
+        /* If another nt-rail-client already owns port 5680 on this host, that's fine */
+        close(s);
+        return;
+    }
+    g_portal_srv_fd  = s;
+    g_portal_running = 1;
+    if (pthread_create(&g_portal_th, NULL, portal_vsock_thread_proc, NULL) != 0) {
+        g_portal_running = 0;
+        close(s);
+        g_portal_srv_fd = -1;
+        return;
+    }
+    printf("[nt-portal] OpenURI listener active on AF_VSOCK port %u (http/https/mailto -> xdg-open)\n",
+           NT_PORTAL_VSOCK_PORT);
+    fflush(stdout);
+}
+
+void stop_portal_vsock_listener(void) {
+    if (!g_portal_running) return;
+    g_portal_running = 0;
+    if (g_portal_srv_fd >= 0) {
+        shutdown(g_portal_srv_fd, SHUT_RDWR);
+        close(g_portal_srv_fd);
+        g_portal_srv_fd = -1;
+    }
+    pthread_join(g_portal_th, NULL);
 }
 
 void init_rail_ctl_socket(void) {
