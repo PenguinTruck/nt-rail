@@ -192,7 +192,7 @@ int paint_rail_win_from_shm(RailWin *rw, int slot_idx, int force_full) {
             uint32_t s2 = __atomic_load_n(&slot->seq, __ATOMIC_ACQUIRE);
             if (s1 != s2) continue;
             rw->last_shm_seq = s1;
-            int app_quiescent = (!rw->is_child_overlay && !rw->in_local_move && !rw->in_wm_grab &&
+            int app_quiescent = (!rw->is_child_overlay && rw->embed_parent == None && !rw->in_local_move && !rw->in_wm_grab &&
                                  rw->desired_gen == rw->acked_gen && !rw->wm_maximized && shm_max == 0);
             if (app_quiescent && (wx != rw->x11_x || wy != rw->x11_y)) {
                 rw->x11_x = wx;
@@ -302,7 +302,7 @@ int paint_rail_win_from_shm(RailWin *rw, int slot_idx, int force_full) {
             fflush(stdout);
         }
 
-        int app_quiescent = (!rw->is_child_overlay && !rw->in_local_move && !rw->in_wm_grab &&
+        int app_quiescent = (!rw->is_child_overlay && rw->embed_parent == None && !rw->in_local_move && !rw->in_wm_grab &&
                              rw->desired_gen == rw->acked_gen && !rw->wm_maximized && shm_max == 0);
         if (app_quiescent && (wx != rw->x11_x || wy != rw->x11_y)) {
             rw->x11_x = wx;
