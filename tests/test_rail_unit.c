@@ -259,9 +259,49 @@ static void test_shm_whitelist_and_app_name(void) {
     lookup_hwnd_app_name(0x2002, app, sizeof(app));
     assert(strcmp(app, "notepad.exe") == 0);
 
+    /* poll_shm_whitelist() must advance verdict_seq even when g_allow_all == 1 so WM_CLASS upgrades run */
+    g_allow_all = 1;
+    g_win_count = 0;
+    g_shm_last_wl_seq = 0;
+    hdr->whitelist.verdict_seq = 7;
+    poll_shm_whitelist();
+    assert(g_shm_last_wl_seq == 7);
+    g_allow_all = 0;
+
     g_win_count = 0;
     g_shm_hdr = NULL;
     free(hdr);
+}
+
+static void test_icon_cache(void) {
+    rail_icon_cache_clear();
+
+    size_t out_cnt = 0;
+    assert(rail_icon_cache_get(1, 2, &out_cnt) == NULL && out_cnt == 0);
+
+    unsigned long icon_a[6] = { 2, 2, 0xFFFF0000ul, 0xFF00FF00ul, 0xFF0000FFul, 0xFFFFFFFFul };
+    rail_icon_cache_put(1, 2, icon_a, 6);
+
+    unsigned long *got = rail_icon_cache_get(1, 2, &out_cnt);
+    assert(got != NULL && out_cnt == 6);
+    assert(got[0] == 2 && got[1] == 2 && got[2] == 0xFFFF0000ul && got[5] == 0xFFFFFFFFul);
+    free(got);
+
+    /* Overwrite same (cache_id, cache_entry) */
+    unsigned long icon_b[6] = { 2, 2, 0xFF112233ul, 0xFF445566ul, 0xFF778899ul, 0xFFAABBCCul };
+    rail_icon_cache_put(1, 2, icon_b, 6);
+    got = rail_icon_cache_get(1, 2, &out_cnt);
+    assert(got != NULL && out_cnt == 6);
+    assert(got[2] == 0xFF112233ul && got[5] == 0xFFAABBCCul);
+    free(got);
+
+    /* Miss on unknown key */
+    assert(rail_icon_cache_get(1, 3, &out_cnt) == NULL && out_cnt == 0);
+    assert(rail_icon_cache_get(2, 2, &out_cnt) == NULL && out_cnt == 0);
+
+    /* Clear removes all cached icons */
+    rail_icon_cache_clear();
+    assert(rail_icon_cache_get(1, 2, &out_cnt) == NULL && out_cnt == 0);
 }
 
 static void test_shm_mouse_raise_preserves_hwnd(void) {
@@ -663,6 +703,7 @@ int main(void) {
     RUN_TEST(test_ctl_socket_parser);
     RUN_TEST(test_event_queue_coalescing);
     RUN_TEST(test_shm_whitelist_and_app_name);
+    RUN_TEST(test_icon_cache);
     RUN_TEST(test_shm_mouse_raise_preserves_hwnd);
     RUN_TEST(test_child_overlay_classification);
     RUN_TEST(test_clip_uri_and_file_transfer);

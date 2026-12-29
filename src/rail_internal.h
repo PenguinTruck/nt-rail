@@ -419,6 +419,11 @@ void dispatch_penguin_window_hint(Window xwin, const char *app_id, const char *d
                                   const char *icon_path, int force);
 void sync_win_icon_and_desktop(RailWin *rw, int force_desktop);
 void apply_win_app_class(RailWin *rw);
+void rail_icon_cache_put(uint32_t cache_id, uint32_t cache_entry,
+                         const unsigned long *argb, size_t count);
+unsigned long *rail_icon_cache_get(uint32_t cache_id, uint32_t cache_entry,
+                                   size_t *out_count);
+void rail_icon_cache_clear(void);
 void destroy_rail_win(uint32_t wid);
 void map_rail_win_now(RailWin *rw);
 void flush_pending_maps(void);

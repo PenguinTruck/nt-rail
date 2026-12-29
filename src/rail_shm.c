@@ -568,13 +568,19 @@ int whitelist_check_hwnd(const RailWin *rw) {
 }
 
 void poll_shm_whitelist(void) {
-    if (g_allow_all || !shm_agent_alive()) return;
+    if (!shm_agent_alive()) return;
     uint32_t vseq = __atomic_load_n(&g_shm_hdr->whitelist.verdict_seq, __ATOMIC_ACQUIRE);
     if (vseq == g_shm_last_wl_seq) return;
     g_shm_last_wl_seq = vseq;
 
     for (int i = 0; i < g_win_count; i++) {
         RailWin *rw = g_wins[i];
+        if (g_allow_all) {
+            if (rw->xwin && !rw->is_popup) {
+                apply_win_app_class(rw);
+            }
+            continue;
+        }
         int v = whitelist_check_hwnd(rw);
         if (v < 0) {
             rw->wl_pending = 0;

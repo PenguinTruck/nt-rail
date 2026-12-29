@@ -66,30 +66,168 @@ static BOOL on_window_delete(rdpContext *context, const WINDOW_ORDER_INFO *order
     return TRUE;
 }
 
+#define RAIL_ICON_CACHE_SIZE 256
+
+typedef struct {
+    int used;
+    uint32_t cache_id;
+    uint32_t cache_entry;
+    unsigned long *argb;
+    size_t count;
+} RailIconCacheEntry;
+
+static RailIconCacheEntry s_icon_cache[RAIL_ICON_CACHE_SIZE];
+static size_t s_icon_cache_rr = 0;
+
+void rail_icon_cache_put(uint32_t cache_id, uint32_t cache_entry,
+                         const unsigned long *argb, size_t count) {
+    if (!argb || count <= 2) return;
+    size_t bytes = count * sizeof(unsigned long);
+    unsigned long *copy = (unsigned long *)malloc(bytes);
+    if (!copy) return;
+    memcpy(copy, argb, bytes);
+
+    int slot = -1;
+    int free_slot = -1;
+    for (int i = 0; i < RAIL_ICON_CACHE_SIZE; i++) {
+        if (s_icon_cache[i].used &&
+            s_icon_cache[i].cache_id == cache_id &&
+            s_icon_cache[i].cache_entry == cache_entry) {
+            slot = i;
+            break;
+        }
+        if (!s_icon_cache[i].used && free_slot < 0) {
+            free_slot = i;
+        }
+    }
+    if (slot < 0) {
+        if (free_slot >= 0) {
+            slot = free_slot;
+        } else {
+            slot = (int)(s_icon_cache_rr % RAIL_ICON_CACHE_SIZE);
+            s_icon_cache_rr++;
+        }
+    }
+    free(s_icon_cache[slot].argb);
+    s_icon_cache[slot].used = 1;
+    s_icon_cache[slot].cache_id = cache_id;
+    s_icon_cache[slot].cache_entry = cache_entry;
+    s_icon_cache[slot].argb = copy;
+    s_icon_cache[slot].count = count;
+}
+
+unsigned long *rail_icon_cache_get(uint32_t cache_id, uint32_t cache_entry,
+                                   size_t *out_count) {
+    if (out_count) *out_count = 0;
+    for (int i = 0; i < RAIL_ICON_CACHE_SIZE; i++) {
+        if (s_icon_cache[i].used &&
+            s_icon_cache[i].cache_id == cache_id &&
+            s_icon_cache[i].cache_entry == cache_entry &&
+            s_icon_cache[i].argb &&
+            s_icon_cache[i].count > 2) {
+            size_t bytes = s_icon_cache[i].count * sizeof(unsigned long);
+            unsigned long *copy = (unsigned long *)malloc(bytes);
+            if (!copy) return NULL;
+            memcpy(copy, s_icon_cache[i].argb, bytes);
+            if (out_count) *out_count = s_icon_cache[i].count;
+            return copy;
+        }
+    }
+    return NULL;
+}
+
+void rail_icon_cache_clear(void) {
+    for (int i = 0; i < RAIL_ICON_CACHE_SIZE; i++) {
+        free(s_icon_cache[i].argb);
+    }
+    memset(s_icon_cache, 0, sizeof(s_icon_cache));
+    s_icon_cache_rr = 0;
+}
+
 static BOOL on_window_icon(rdpContext *context, const WINDOW_ORDER_INFO *orderInfo,
                            const WINDOW_ICON_ORDER *wi) {
     (void)context;
     if (!wi || !wi->iconInfo || !wi->iconInfo->bitsColor) return TRUE;
     const ICON_INFO *ic = wi->iconInfo;
     if (ic->width == 0 || ic->height == 0 || ic->width > 128 || ic->height > 128) return TRUE;
-    if (ic->bpp != 32 || ic->cbBitsColor < ic->width * ic->height * 4) return TRUE;
+    if (ic->bpp != 32 && ic->bpp != 24) return TRUE;
+
+    size_t bpp_bytes = (size_t)(ic->bpp / 8);
+    size_t min_stride = (size_t)ic->width * bpp_bytes;
+    if (ic->cbBitsColor < min_stride * (size_t)ic->height) return TRUE;
+    size_t color_stride = (size_t)ic->cbBitsColor / (size_t)ic->height;
+    if (color_stride < min_stride) return TRUE;
+
+    int has_mask = (ic->bitsMask && ic->cbBitsMask > 0);
+    size_t mask_stride = has_mask ? ((size_t)ic->cbBitsMask / (size_t)ic->height) : 0;
+    if (mask_stride == 0) has_mask = 0;
 
     size_t count = 2 + (size_t)ic->width * (size_t)ic->height;
     unsigned long *argb = (unsigned long *)malloc(count * sizeof(unsigned long));
     if (!argb) return TRUE;
     argb[0] = ic->width;
     argb[1] = ic->height;
+
+    int any_alpha_nonzero = 0;
     for (uint32_t y = 0; y < ic->height; y++) {
-        const uint8_t *row = ic->bitsColor + (size_t)(ic->height - 1 - y) * ic->width * 4;
+        size_t src_y = (size_t)(ic->height - 1 - y);
+        const uint8_t *row = ic->bitsColor + src_y * color_stride;
+        const uint8_t *mrow = has_mask ? (ic->bitsMask + src_y * mask_stride) : NULL;
         for (uint32_t x = 0; x < ic->width; x++) {
-            uint8_t b = row[x * 4 + 0];
-            uint8_t g = row[x * 4 + 1];
-            uint8_t r = row[x * 4 + 2];
-            uint8_t a = row[x * 4 + 3];
+            uint8_t b = row[x * bpp_bytes + 0];
+            uint8_t g = row[x * bpp_bytes + 1];
+            uint8_t r = row[x * bpp_bytes + 2];
+            uint8_t a;
+            if (ic->bpp == 32) {
+                a = row[x * bpp_bytes + 3];
+                if (a != 0) any_alpha_nonzero = 1;
+            } else {
+                if (mrow && (size_t)(x >> 3) < mask_stride) {
+                    a = (mrow[x >> 3] & (0x80u >> (x & 7))) ? 0x00u : 0xFFu;
+                } else {
+                    a = 0xFFu;
+                }
+            }
             argb[2 + (size_t)y * ic->width + x] =
                 ((unsigned long)a << 24) | ((unsigned long)r << 16) | ((unsigned long)g << 8) | b;
         }
     }
+
+    if (ic->bpp == 32 && !any_alpha_nonzero && has_mask) {
+        for (uint32_t y = 0; y < ic->height; y++) {
+            size_t src_y = (size_t)(ic->height - 1 - y);
+            const uint8_t *mrow = ic->bitsMask + src_y * mask_stride;
+            for (uint32_t x = 0; x < ic->width; x++) {
+                uint8_t a = ((size_t)(x >> 3) < mask_stride &&
+                             (mrow[x >> 3] & (0x80u >> (x & 7)))) ? 0x00u : 0xFFu;
+                size_t idx = 2 + (size_t)y * ic->width + x;
+                argb[idx] = (argb[idx] & 0x00FFFFFFul) | ((unsigned long)a << 24);
+            }
+        }
+    }
+
+    if (ic->cacheId != 0xFFFFu) {
+        rail_icon_cache_put(ic->cacheId, ic->cacheEntry, argb, count);
+    }
+
+    QueueEvt ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = QEVT_WIN_ICON;
+    ev.windowId = orderInfo->windowId;
+    ev.icon_data = argb;
+    ev.icon_len = count;
+    enqueue_evt(&ev);
+    return TRUE;
+}
+
+static BOOL on_window_cached_icon(rdpContext *context, const WINDOW_ORDER_INFO *orderInfo,
+                                  const WINDOW_CACHED_ICON_ORDER *wci) {
+    (void)context;
+    if (!wci) return TRUE;
+    size_t count = 0;
+    unsigned long *argb = rail_icon_cache_get(wci->cachedIcon.cacheId,
+                                              wci->cachedIcon.cacheEntry, &count);
+    if (!argb) return TRUE;
 
     QueueEvt ev;
     memset(&ev, 0, sizeof(ev));
@@ -614,6 +752,7 @@ static BOOL on_post_connect(freerdp *instance) {
     wu->WindowUpdate     = on_window_create_or_update;
     wu->WindowDelete     = on_window_delete;
     wu->WindowIcon       = on_window_icon;
+    wu->WindowCachedIcon = on_window_cached_icon;
     wu->MonitoredDesktop = on_monitored_desktop;
 
     printf("[nt-rail] PostConnect OK (%ux%u BGRA32)\n",
@@ -626,6 +765,7 @@ static void on_post_disconnect(freerdp *instance) {
     NtRailContext *ntc = (NtRailContext *)instance->context;
     PubSub_UnsubscribeChannelConnected(instance->context->pubSub, on_channel_connected);
     nt_clip_detach();
+    rail_icon_cache_clear();
     ntc->rail = NULL;
     if (ntc->gfx && instance->context->gdi) {
         gdi_graphics_pipeline_uninit(instance->context->gdi, ntc->gfx);

@@ -1075,7 +1075,8 @@ void sync_win_icon_and_desktop(RailWin *rw, int force_desktop) {
         XChangeProperty(g_dpy, rw->xwin, g_net_wm_icon, XA_CARDINAL, 32,
                         PropModeReplace, (const unsigned char *)rw->icon_data,
                         (int)rw->icon_len);
-        if (save_win_icon_png(rw->desktop_id, rw->icon_data, rw->icon_len, icon_path, sizeof(icon_path))) {
+        if (strcmp(rw->desktop_id, "nt-win-nt-rail") != 0 &&
+            save_win_icon_png(rw->desktop_id, rw->icon_data, rw->icon_len, icon_path, sizeof(icon_path))) {
             force_desktop = 1;
         }
     }
@@ -1108,6 +1109,7 @@ void apply_win_app_class(RailWin *rw) {
     XSetClassHint(g_dpy, rw->xwin, &ch);
     snprintf(rw->app_class, sizeof(rw->app_class), "%s", exe);
     sync_win_icon_and_desktop(rw, 0);
+    XFlush(g_dpy);
     maybe_attach_rail_embed(rw);
 }
 
