@@ -57,6 +57,7 @@ void log_wm_state_prop(RailWin *rw) {
 }
 
 void log_root_active_window(void) {
+    static uint32_t s_last_active_rail_wid = 0;
     Atom type;
     int fmt;
     unsigned long nitems = 0, after = 0;
@@ -68,27 +69,41 @@ void log_root_active_window(void) {
     }
     if (prop) XFree(prop);
     RailWin *rw = active ? find_by_xwin(active) : NULL;
+    int prev_active_is_rail = g_active_is_rail;
     g_active_is_rail = rw ? 1 : 0;
     if (rw) {
+        s_last_active_rail_wid = rw->windowId;
         telem("X11_ROOT_ACTIVE xwin=0x%lx -> RAIL wid=0x%x '%s'", (unsigned long)active, rw->windowId, rw->title);
-    } else if (active) {
-        char name[128] = "";
-        unsigned char *np = NULL;
-        unsigned long nn = 0, na = 0;
-        if (XGetWindowProperty(g_dpy, active, g_net_wm_name, 0, 32, False, g_utf8_string,
-                               &type, &fmt, &nn, &na, &np) == Success && np && nn > 0) {
-            snprintf(name, sizeof(name), "%.*s", (int)(nn < 120 ? nn : 120), (char *)np);
-            XFree(np);
-        } else {
-            char *xn = NULL;
-            if (XFetchName(g_dpy, active, &xn) && xn) {
-                snprintf(name, sizeof(name), "%s", xn);
-                XFree(xn);
-            }
-        }
-        telem("X11_ROOT_ACTIVE xwin=0x%lx -> EXT '%s'", (unsigned long)active, name);
     } else {
-        telem("X11_ROOT_ACTIVE xwin=None");
+        if (prev_active_is_rail || s_last_active_rail_wid != 0) {
+            /* Focus moved to a Linux window or desktop: deactivate Windows foreground window
+             * cleanly (MS-RDPERP RAIL_ACTIVATE enabled=FALSE + SHM unfocus) just like native Win. */
+            if (s_last_active_rail_wid != 0 && g_ctx && g_ctx->rail && g_ctx->rail->ClientActivate) {
+                RAIL_ACTIVATE_ORDER act = { .windowId = s_last_active_rail_wid, .enabled = FALSE };
+                (void)g_ctx->rail->ClientActivate(g_ctx->rail, &act);
+            }
+            send_mouse_event_fast(0, 0, NT_SHM_MOUSE_RAISE, 0);
+            s_last_active_rail_wid = 0;
+        }
+        if (active) {
+            char name[128] = "";
+            unsigned char *np = NULL;
+            unsigned long nn = 0, na = 0;
+            if (XGetWindowProperty(g_dpy, active, g_net_wm_name, 0, 32, False, g_utf8_string,
+                                   &type, &fmt, &nn, &na, &np) == Success && np && nn > 0) {
+                snprintf(name, sizeof(name), "%.*s", (int)(nn < 120 ? nn : 120), (char *)np);
+                XFree(np);
+            } else {
+                char *xn = NULL;
+                if (XFetchName(g_dpy, active, &xn) && xn) {
+                    snprintf(name, sizeof(name), "%s", xn);
+                    XFree(xn);
+                }
+            }
+            telem("X11_ROOT_ACTIVE xwin=0x%lx -> EXT '%s'", (unsigned long)active, name);
+        } else {
+            telem("X11_ROOT_ACTIVE xwin=None");
+        }
     }
 }
 
