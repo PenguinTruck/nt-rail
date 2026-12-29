@@ -171,17 +171,25 @@ int paint_rail_win_from_shm(RailWin *rw, int slot_idx, int force_full) {
         int paint_w = rw->x11_w > 0 ? rw->x11_w : (int)sw;
         int paint_h = rw->x11_h > 0 ? rw->x11_h : (int)sh;
 
-        /* Atomic Frame-to-Geometry Barrier */
+        /* Atomic Frame-to-Geometry Barrier: hold only on discrete maximize/restore
+         * transitions or non-interactive sync-blocked resizes; during interactive
+         * edge/corner resize, let every incoming WGC frame paint immediately so
+         * KWin tracks the pointer at full refresh rate without 50ms freezes. */
         uint32_t wst = __atomic_load_n(&slot->win_state, __ATOMIC_ACQUIRE);
         int shm_max = (wst == NT_SHM_STATE_MAXIMIZED) ? 1 : 0;
         int state_mismatch = (rw->desired_maximized != shm_max);
         int size_mismatch  = (abs((int)sw - paint_w) > 4 || abs((int)sh - paint_h) > 4);
+        int interactive_drag = (rw->in_local_move || rw->in_wm_grab);
         if (rw->desired_gen > rw->acked_gen && size_mismatch &&
-            (rw->sync_pending || state_mismatch || !rw->in_local_move)) {
+            (state_mismatch || (!interactive_drag && rw->sync_pending))) {
             return 1;
         }
 
-        int has_overlays = (!rw->is_popup && has_mapped_child_overlays(rw->windowId)) ? 1 : 0;
+        /* Under WGC (capture_mode == 2), DWM already composites owned WS_EX_LAYERED
+         * overlays (e.g. WMP glass transport bars) into the owner window's capture;
+         * re-blending them in rail_shm.c doubles alpha and creates duplicate ghosts on resize. */
+        int has_overlays = (!rw->is_popup && g_shm_hdr->capture_mode != 2 &&
+                            has_mapped_child_overlays(rw->windowId)) ? 1 : 0;
         int seq_skipped = (rw->last_shm_seq == 0 || s1 != rw->last_shm_seq + 2u);
         int shm_resized = (rw->last_shm_w != (int)sw || rw->last_shm_h != (int)sh);
         int need_full = force_full || has_overlays || size_mismatch || seq_skipped || shm_resized ||
@@ -381,9 +389,11 @@ void poll_shm_frames(void) {
         if (rw->is_child_overlay) {
             g_shm_last_slot_seq[i] = sseq;
             rw->shm_active_ms = now_ms();
-            RailWin *ow = find_by_wid(rw->ownerWindowId);
-            if (ow && ow->mapped && repaint_win_from_shm(ow)) {
-                painted = 1;
+            if (g_shm_hdr->capture_mode != 2) {
+                RailWin *ow = find_by_wid(rw->ownerWindowId);
+                if (ow && ow->mapped && repaint_win_from_shm(ow)) {
+                    painted = 1;
+                }
             }
             continue;
         }

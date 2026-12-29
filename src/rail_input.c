@@ -712,9 +712,13 @@ void process_x11_events(void) {
                         send_mouse_event_fast(gx, gy, NT_SHM_MOUSE_MOVE, 0);
                     }
                     if (rw->sync_pending && rw->sync_counter) {
-                        if (size_changed && shm_agent_alive() && rw->shm_active_ms > 0) {
+                        int is_interactive_resize = (size_changed && (rw->in_local_move || rw->in_wm_grab) && !rw->wm_maximized);
+                        if (size_changed && !is_interactive_resize && shm_agent_alive() && rw->shm_active_ms > 0) {
                             rw->sync_gen = rw->desired_gen;
                         } else {
+                            if (size_changed && shm_agent_alive() && rw->shm_active_ms > 0) {
+                                repaint_win_from_shm(rw);
+                            }
                             XSyncSetCounter(g_dpy, rw->sync_counter, rw->sync_val);
                             rw->sync_pending = 0;
                             XFlush(g_dpy);
