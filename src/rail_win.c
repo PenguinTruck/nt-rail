@@ -757,6 +757,14 @@ void materialize_and_sync_win(RailWin *rw, int is_new, uint32_t fieldFlags) {
                 RailWin *ow = find_by_wid(rw->ownerWindowId);
                 if (ow && ow->xwin) XSetTransientForHint(g_dpy, rw->xwin, ow->xwin);
             }
+            /* Backfill WM_TRANSIENT_FOR for any owned dialogs that arrived before their owner */
+            for (int i = 0; i < g_win_count; i++) {
+                RailWin *ch = g_wins[i];
+                if (ch && ch != rw && ch->ownerWindowId == rw->windowId &&
+                    ch->xwin && !ch->is_popup && !ch->is_child_overlay) {
+                    XSetTransientForHint(g_dpy, ch->xwin, rw->xwin);
+                }
+            }
             rw->spot_x = -1;
             rw->spot_y = -1;
             create_xic_for_win(rw);
