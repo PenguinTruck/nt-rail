@@ -1105,10 +1105,19 @@ void apply_win_app_class(RailWin *rw) {
         rw->display_name[0] = (char)toupper((unsigned char)rw->display_name[0]);
     }
 
+    int was_fallback = (strcmp(rw->app_class, "nt-rail") == 0 && strcmp(exe, "nt-rail") != 0);
     XClassHint ch = { .res_name = rw->desktop_id, .res_class = rw->desktop_id };
     XSetClassHint(g_dpy, rw->xwin, &ch);
     snprintf(rw->app_class, sizeof(rw->app_class), "%s", exe);
     sync_win_icon_and_desktop(rw, 0);
+    if (was_fallback && rw->mapped && rw->embed_parent == None && !rw->is_child_overlay) {
+        /* ICCCM 4.1.2.5: taskbars (KDE Plasma, GNOME Shell, Xfce, etc.) lock window grouping
+         * from WM_CLASS at MapNotify time; re-withdraw+remap once when upgrading from the
+         * generic nt-win-nt-rail fallback to the real app identity so icons split cleanly. */
+        XWithdrawWindow(g_dpy, rw->xwin, DefaultScreen(g_dpy));
+        XSync(g_dpy, False);
+        XMapWindow(g_dpy, rw->xwin);
+    }
     XFlush(g_dpy);
     maybe_attach_rail_embed(rw);
 }
@@ -1629,6 +1638,9 @@ static int has_ready_shm_or_hidef_frame(uint32_t wid) {
 
 void map_rail_win_now(RailWin *rw) {
     if (!rw || !rw->xwin || rw->mapped) return;
+    if (!rw->is_popup && !rw->is_child_overlay) {
+        apply_win_app_class(rw);
+    }
     if (maybe_attach_rail_embed(rw)) return;
     XMapWindow(g_dpy, rw->xwin);
     rw->mapped = 1;
