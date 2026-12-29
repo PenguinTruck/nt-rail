@@ -1,4 +1,4 @@
-RAIL_SRCS := src/nt_rail_client.c src/rail_shm.c src/rail_win.c src/rail_input.c src/rail_rdp.c src/nt_clip.c src/nt_clip_files.c src/rail_xdnd.c
+RAIL_SRCS := src/nt_rail_client.c src/rail_shm.c src/rail_win.c src/rail_paint.c src/rail_icon.c src/rail_embed.c src/rail_geom_cache.c src/rail_input.c src/rail_rdp.c src/nt_clip.c src/nt_clip_files.c src/rail_xdnd.c
 RAIL_HDRS := src/rail_internal.h src/nt_clip.h src/nt_clip_files.h src/rail_xdnd.h common/video_protocol.h common/shm_video.h common/vk_protocol.h
 
 all: nt-rail-client nt-x11-client
