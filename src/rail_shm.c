@@ -363,6 +363,7 @@ void poll_shm_frames(void) {
         fflush(stdout);
         whitelist_register_exe(g_app);
         g_shm_last_wl_seq = 0xFFFFFFFFu;
+        g_shm_last_icon_seq = 0xFFFFFFFFu;
         g_vid_targets_dirty = 1;
     }
 
@@ -624,4 +625,66 @@ void poll_shm_whitelist(void) {
             apply_win_app_class(rw);
         }
     }
+}
+
+void poll_shm_icons(void) {
+    if (!shm_agent_alive() || !g_shm_base) return;
+    const NtShmIconTable *itbl = (const NtShmIconTable *)(g_shm_base + NT_ICON_SHM_OFFSET);
+    if (__atomic_load_n(&itbl->magic, __ATOMIC_ACQUIRE) != NT_ICON_MAGIC ||
+        __atomic_load_n(&itbl->version, __ATOMIC_ACQUIRE) != NT_ICON_VERSION) {
+        return;
+    }
+
+    uint32_t gseq = __atomic_load_n(&itbl->global_seq, __ATOMIC_ACQUIRE);
+    int any_missing = 0;
+    for (int i = 0; i < g_win_count; i++) {
+        RailWin *rw = g_wins[i];
+        if (rw->xwin && !rw->is_popup && !rw->is_child_overlay && !rw->icon_from_shm) {
+            any_missing = 1;
+            break;
+        }
+    }
+    if (gseq == g_shm_last_icon_seq && !any_missing) return;
+    g_shm_last_icon_seq = gseq;
+
+    int updated = 0;
+    for (int i = 0; i < (int)NT_SHM_MAX_SLOTS; i++) {
+        const NtShmIconSlot *islot = &itbl->slots[i];
+        for (int tries = 0; tries < 3; tries++) {
+            uint32_t s1 = __atomic_load_n(&islot->seq, __ATOMIC_ACQUIRE);
+            if (s1 == 0 || (s1 & 1u)) break;
+            uint32_t wid = islot->hwnd;
+            uint32_t w   = islot->width;
+            uint32_t h   = islot->height;
+            uint32_t hash = islot->hash;
+            if (!wid || w == 0 || h == 0 || w > NT_ICON_DIM || h > NT_ICON_DIM) break;
+
+            RailWin *rw = find_by_wid(wid);
+            if (!rw || !rw->xwin || rw->is_popup || rw->is_child_overlay) break;
+            if (rw->icon_from_shm && rw->icon_shm_hash == hash) break;
+
+            size_t npix = (size_t)w * (size_t)h;
+            uint32_t tmp[NT_ICON_MAX_PIXELS];
+            memcpy(tmp, islot->pixels, npix * sizeof(uint32_t));
+            uint32_t s2 = __atomic_load_n(&islot->seq, __ATOMIC_ACQUIRE);
+            if (s1 != s2) continue;
+
+            size_t ilen = 2u + npix;
+            unsigned long *buf = (unsigned long *)malloc(ilen * sizeof(unsigned long));
+            if (!buf) break;
+            buf[0] = (unsigned long)w;
+            buf[1] = (unsigned long)h;
+            for (size_t p = 0; p < npix; p++) buf[2u + p] = (unsigned long)tmp[p];
+
+            free(rw->icon_data);
+            rw->icon_data = buf;
+            rw->icon_len = ilen;
+            rw->icon_from_shm = 1;
+            rw->icon_shm_hash = hash;
+            sync_win_icon_and_desktop(rw, 0);
+            updated = 1;
+            break;
+        }
+    }
+    if (updated) XFlush(g_dpy);
 }

@@ -154,6 +154,9 @@ typedef struct {
     char           display_name[64];
     unsigned long *icon_data;
     size_t         icon_len;
+    int            icon_from_shm;
+    uint32_t       icon_shm_hash;
+    int            desktop_hint_sent;
 } RailWin;
 
 /* Thread-safe event queue from RDP/RAIL thread -> X11 main thread */
@@ -279,6 +282,7 @@ extern XIMStyle g_xim_style;
 extern RailWin *g_focused_rw;
 extern uint32_t g_shm_last_ime_seq;
 extern uint32_t g_shm_last_wl_seq;
+extern uint32_t g_shm_last_icon_seq;
 extern int      g_allow_all;
 extern int      g_shm_ver_warned;
 
@@ -392,6 +396,7 @@ void whitelist_register_exe(const char *app_path);
 void lookup_hwnd_app_name(uint32_t wid, char *out, size_t cap);
 int  whitelist_check_hwnd(const RailWin *rw);
 void poll_shm_whitelist(void);
+void poll_shm_icons(void);
 
 /* ==================== X11 Window, Icon, EWMH & Paint (rail_win.c) ==================== */
 void detect_host_display_metrics(void);

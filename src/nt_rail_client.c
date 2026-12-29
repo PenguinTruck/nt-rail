@@ -49,6 +49,7 @@ XIMStyle g_xim_style = 0;
 RailWin *g_focused_rw = NULL;
 uint32_t g_shm_last_ime_seq = 0xFFFFFFFFu;
 uint32_t g_shm_last_wl_seq = 0xFFFFFFFFu;
+uint32_t g_shm_last_icon_seq = 0xFFFFFFFFu;
 int      g_allow_all = 0;
 int      g_shm_ver_warned = 0;
 
@@ -530,6 +531,7 @@ int main(int argc, char **argv) {
         save_geom_cache_if_needed(0);
         poll_shm_ime();
         poll_shm_whitelist();
+        poll_shm_icons();
         poll_shm_cursor();
         int64_t t5 = now_ms();
         if (XPending(g_dpy) > 0) {

@@ -1069,19 +1069,18 @@ void dispatch_penguin_window_hint(Window xwin, const char *app_id, const char *d
 
 void sync_win_icon_and_desktop(RailWin *rw, int force_desktop) {
     if (!rw || !rw->xwin || rw->is_popup || !rw->desktop_id[0]) return;
-    char icon_path[700] = "";
     if (rw->icon_data && rw->icon_len > 2) {
-        /* Standard EWMH _NET_WM_ICON stays directly in nt-rail */
+        /* Standard EWMH _NET_WM_ICON drives live per-window taskbar icons across KDE/GNOME/Xfce
+         * with instant refresh and zero static Icon= path caching! */
         XChangeProperty(g_dpy, rw->xwin, g_net_wm_icon, XA_CARDINAL, 32,
                         PropModeReplace, (const unsigned char *)rw->icon_data,
                         (int)rw->icon_len);
-        if (strcmp(rw->desktop_id, "nt-win-nt-rail") != 0 &&
-            save_win_icon_png(rw->desktop_id, rw->icon_data, rw->icon_len, icon_path, sizeof(icon_path))) {
-            force_desktop = 1;
-        }
     }
-    /* Delegate DE-specific .desktop / _KDE_NET_WM_DESKTOP_FILE / _GTK_APPLICATION_ID to penguin-providers */
-    dispatch_penguin_window_hint(rw->xwin, rw->desktop_id, rw->display_name, icon_path, force_desktop);
+    if (force_desktop || !rw->desktop_hint_sent) {
+        rw->desktop_hint_sent = 1;
+        /* Delegate DE-specific .desktop (StartupWMClass + Name, no static Icon=) to penguin-providers */
+        dispatch_penguin_window_hint(rw->xwin, rw->desktop_id, rw->display_name, "none", 1);
+    }
 }
 
 void apply_win_app_class(RailWin *rw) {
@@ -1109,7 +1108,8 @@ void apply_win_app_class(RailWin *rw) {
     XClassHint ch = { .res_name = rw->desktop_id, .res_class = rw->desktop_id };
     XSetClassHint(g_dpy, rw->xwin, &ch);
     snprintf(rw->app_class, sizeof(rw->app_class), "%s", exe);
-    sync_win_icon_and_desktop(rw, 0);
+    rw->desktop_hint_sent = 0;
+    sync_win_icon_and_desktop(rw, 1);
     if (was_fallback && rw->mapped && rw->embed_parent == None && !rw->is_child_overlay) {
         /* ICCCM 4.1.2.5: taskbars (KDE Plasma, GNOME Shell, Xfce, etc.) lock window grouping
          * from WM_CLASS at MapNotify time; re-withdraw+remap once when upgrading from the
@@ -1981,7 +1981,7 @@ void apply_queued_events(void) {
 
             case QEVT_WIN_ICON: {
                 RailWin *rw = find_by_wid(ev.windowId);
-                if (rw && !rw->is_popup && ev.icon_data && ev.icon_len > 2) {
+                if (rw && !rw->is_popup && !rw->icon_from_shm && ev.icon_data && ev.icon_len > 2) {
                     unsigned int new_w = (unsigned int)ev.icon_data[0];
                     unsigned int old_w = (rw->icon_data && rw->icon_len > 2) ? (unsigned int)rw->icon_data[0] : 0;
                     if (!rw->icon_data || new_w >= old_w) {
