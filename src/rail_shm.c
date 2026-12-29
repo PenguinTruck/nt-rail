@@ -96,7 +96,7 @@ static void composite_child_overlays(const RailWin *ow, int32_t ow_wx, int32_t o
                 if (s1 == 0 || (s1 & 1u)) break;
                 uint32_t cw = cs->width, ch = cs->height, cstr = cs->stride, coff = cs->data_offset;
                 int32_t cwx = cs->win_x, cwy = cs->win_y;
-                if (cw == 0 || ch == 0 || cw > 4096 || ch > 4096 ||
+                if (cw == 0 || ch == 0 || cw > 8192 || ch > 8192 ||
                     coff < NT_SHM_HEADER_BYTES || coff + (size_t)ch * cstr > NT_SHM_TOTAL_BYTES) {
                     break;
                 }
@@ -144,7 +144,7 @@ int paint_rail_win_from_shm(RailWin *rw, int slot_idx, int force_full) {
         int32_t  wy = slot->win_y;
         uint32_t dx = slot->dirty_x, dy = slot->dirty_y, dw = slot->dirty_w, dh = slot->dirty_h;
 
-        if (sw == 0 || sh == 0 || sw > 4096 || sh > 4096 ||
+        if (sw == 0 || sh == 0 || sw > 8192 || sh > 8192 ||
             doff < NT_SHM_HEADER_BYTES || doff + (size_t)sh * sstride > NT_SHM_TOTAL_BYTES) {
             return 0;
         }
