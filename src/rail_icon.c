@@ -117,53 +117,59 @@ int resolve_penguin_provider_bin(char *out, size_t out_sz) {
     return 1;
 }
 
-void dispatch_penguin_window_hint(Window xwin, const char *app_id, const char *display_name,
-                                  const char *icon_path, int force) {
+static void dispatch_penguin_window_hint_ex(Window xwin, const char *app_id,
+                                            const char *display_name, const char *icon_path,
+                                            int force, int wait_done) {
     if (!app_id || !app_id[0] || !display_name || !display_name[0]) return;
+    if (strcmp(app_id, "nt-win-nt-rail") == 0) return;
     char bin[768];
     if (!resolve_penguin_provider_bin(bin, sizeof(bin))) return;
 
     char xwin_str[32];
     snprintf(xwin_str, sizeof(xwin_str), "0x%lx", (unsigned long)xwin);
 
-    /* Non-blocking double-fork so X11 render loop never stalls and no zombies accumulate */
     pid_t p1 = fork();
     if (p1 < 0) return;
     if (p1 == 0) {
-        pid_t p2 = fork();
-        if (p2 == 0) {
-            int devnull = open("/dev/null", O_RDWR);
-            if (devnull >= 0) {
-                dup2(devnull, STDIN_FILENO);
-                dup2(devnull, STDOUT_FILENO);
-                dup2(devnull, STDERR_FILENO);
-                if (devnull > 2) close(devnull);
-            }
-            char *argv[14];
-            int k = 0;
-            argv[k++] = bin;
-            argv[k++] = "window-hint";
-            argv[k++] = "--xwin";
-            argv[k++] = xwin_str;
-            argv[k++] = "--app-id";
-            argv[k++] = (char *)app_id;
-            argv[k++] = "--name";
-            argv[k++] = (char *)display_name;
-            if (icon_path && icon_path[0]) {
-                argv[k++] = "--icon";
-                argv[k++] = (char *)icon_path;
-            }
-            if (force) {
-                argv[k++] = "--force";
-            }
-            argv[k] = NULL;
-            execvp(bin, argv);
-            _exit(127);
+        if (!wait_done) {
+            pid_t p2 = fork();
+            if (p2 != 0) _exit(0);
         }
-        _exit(0);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        char *argv[14];
+        int k = 0;
+        argv[k++] = bin;
+        argv[k++] = "window-hint";
+        argv[k++] = "--xwin";
+        argv[k++] = xwin_str;
+        argv[k++] = "--app-id";
+        argv[k++] = (char *)app_id;
+        argv[k++] = "--name";
+        argv[k++] = (char *)display_name;
+        if (icon_path && icon_path[0]) {
+            argv[k++] = "--icon";
+            argv[k++] = (char *)icon_path;
+        }
+        if (force) {
+            argv[k++] = "--force";
+        }
+        argv[k] = NULL;
+        execvp(bin, argv);
+        _exit(127);
     }
     int st = 0;
     (void)waitpid(p1, &st, 0);
+}
+
+void dispatch_penguin_window_hint(Window xwin, const char *app_id, const char *display_name,
+                                  const char *icon_path, int force) {
+    dispatch_penguin_window_hint_ex(xwin, app_id, display_name, icon_path, force, 0);
 }
 
 void sync_win_icon_and_desktop(RailWin *rw, int force_desktop) {
@@ -175,10 +181,11 @@ void sync_win_icon_and_desktop(RailWin *rw, int force_desktop) {
                         PropModeReplace, (const unsigned char *)rw->icon_data,
                         (int)rw->icon_len);
     }
-    if (force_desktop || !rw->desktop_hint_sent) {
+    /* Invariant: never generate or attach a .desktop file for the temporary nt-win-nt-rail fallback */
+    if (strcmp(rw->desktop_id, "nt-win-nt-rail") != 0 && (force_desktop || !rw->desktop_hint_sent)) {
         rw->desktop_hint_sent = 1;
-        /* Delegate DE-specific .desktop (StartupWMClass + Name, no static Icon=) to penguin-providers */
-        dispatch_penguin_window_hint(rw->xwin, rw->desktop_id, rw->display_name, "none", 1);
+        dispatch_penguin_window_hint_ex(rw->xwin, rw->desktop_id, rw->display_name, "none", 1,
+                                        force_desktop > 1 ? 1 : 0);
     }
 }
 
@@ -186,7 +193,12 @@ void apply_win_app_class(RailWin *rw) {
     if (!rw || !rw->xwin || rw->is_popup) return;
     char exe[48];
     lookup_hwnd_app_name(rw->windowId, exe, sizeof(exe));
-    if (!exe[0]) snprintf(exe, sizeof(exe), "nt-rail");
+    if (!exe[0]) {
+        /* Invariant: NEVER downgrade a window from a known real app back to nt-rail
+         * (prevents agent-restart race from merging unrelated apps into one taskbar group). */
+        if (rw->app_class[0] && strcmp(rw->app_class, "nt-rail") != 0) return;
+        snprintf(exe, sizeof(exe), "nt-rail");
+    }
     if (strcmp(rw->app_class, exe) == 0) return;
 
     char stem[48];
@@ -208,11 +220,12 @@ void apply_win_app_class(RailWin *rw) {
     XSetClassHint(g_dpy, rw->xwin, &ch);
     snprintf(rw->app_class, sizeof(rw->app_class), "%s", exe);
     rw->desktop_hint_sent = 0;
-    sync_win_icon_and_desktop(rw, 1);
+    /* When upgrading an already-mapped fallback window OR setting a real identity right before
+     * XMapWindow, wait synchronously for penguin-provider so _KDE_NET_WM_DESKTOP_FILE /
+     * _GTK_APPLICATION_ID is committed to X11 BEFORE MapNotify (zero async race!). */
+    int need_sync_hint = (strcmp(exe, "nt-rail") != 0 && (!rw->mapped || was_fallback));
+    sync_win_icon_and_desktop(rw, need_sync_hint ? 2 : 1);
     if (was_fallback && rw->mapped && rw->embed_parent == None && !rw->is_child_overlay) {
-        /* ICCCM 4.1.2.5: taskbars (KDE Plasma, GNOME Shell, Xfce, etc.) lock window grouping
-         * from WM_CLASS at MapNotify time; re-withdraw+remap once when upgrading from the
-         * generic nt-win-nt-rail fallback to the real app identity so icons split cleanly. */
         XWithdrawWindow(g_dpy, rw->xwin, DefaultScreen(g_dpy));
         XSync(g_dpy, False);
         XMapWindow(g_dpy, rw->xwin);

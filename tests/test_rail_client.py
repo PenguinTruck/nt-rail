@@ -108,11 +108,24 @@ def test_ewmh_drag_no_stale_grab_or_double_up():
     print("[PASS] test_ewmh_drag_no_stale_grab_or_double_up")
 
 
+def test_app_class_never_downgrades_or_writes_fallback_desktop():
+    """Guard against agent-restart race downgrading WM_CLASS or writing nt-win-nt-rail.desktop."""
+    src = (LC_DIR / "rail_icon.c").read_text(encoding="utf-8")
+    assert 'strcmp(rw->app_class, "nt-rail") != 0) return;' in src, (
+        "apply_win_app_class must never downgrade a known app_class back to nt-rail"
+    )
+    assert 'strcmp(app_id, "nt-win-nt-rail") == 0) return;' in src, (
+        "dispatch_penguin_window_hint must never create a .desktop file for fallback nt-win-nt-rail"
+    )
+    print("[PASS] test_app_class_never_downgrades_or_writes_fallback_desktop")
+
+
 def main() -> int:
     test_build_zero_project_warnings()
     test_lock_key_guard_present()
     test_icon_premap_cache_present()
     test_ewmh_drag_no_stale_grab_or_double_up()
+    test_app_class_never_downgrades_or_writes_fallback_desktop()
     test_c_unit_suite()
     print("\nALL RAIL REGRESSION TESTS PASSED.")
     return 0
