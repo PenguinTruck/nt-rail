@@ -362,6 +362,7 @@ void poll_shm_frames(void) {
                cur_apid, g_shm_hdr->capture_mode == 2 ? "WGC+SHM" : "GDI+SHM");
         fflush(stdout);
         whitelist_register_exe(g_app);
+        g_shm_last_wl_seq = 0xFFFFFFFFu;
         g_vid_targets_dirty = 1;
     }
 
