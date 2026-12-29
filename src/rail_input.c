@@ -874,10 +874,12 @@ void process_x11_events(void) {
                 } else if (btn >= 1 && btn <= 3) {
                     if (ev.type == ButtonPress) {
                         uint32_t raise_wid = !rw->is_popup ? rw->windowId
-                                           : (rw->is_child_overlay ? rw->ownerWindowId : 0);
+                                           : (rw->is_child_overlay ? rw->ownerWindowId
+                                           : (!(rw->exStyle & WS_EX_NOACTIVATE) ? rw->windowId : 0));
+                        int activate_win = (!rw->is_popup || rw->is_child_overlay) ? 1 : 0;
                         if (raise_wid != 0) {
                             /* Synchronize Windows Z-order strictly before SendInput click arrives */
-                            send_mouse_event_fast((int)(int32_t)raise_wid, 0, NT_SHM_MOUSE_RAISE, 1);
+                            send_mouse_event_fast((int)(int32_t)raise_wid, 0, NT_SHM_MOUSE_RAISE, (int16_t)activate_win);
                         }
                     }
                     g_held_btns[btn] = (ev.type == ButtonPress) ? 1 : 0;

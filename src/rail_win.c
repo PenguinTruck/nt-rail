@@ -337,8 +337,13 @@ static void compute_visible_rect(RailWin *rw) {
 }
 
 static int is_popup_like_style(const RailWin *rw) {
-    int has_caption = ((rw->style & WS_CAPTION) == WS_CAPTION);
-    return (((rw->style & WS_POPUP) && !has_caption) ||
+    /* MS-RDPERP strips WS_CAPTION (0x00C00000) from Window Information Orders, so standard
+     * Win32 MessageBox / #32770 dialogs arrive as WS_POPUP | WS_SYSMENU (0x80080000).
+     * Treat WS_CAPTION / WS_SYSMENU / WS_DLGFRAME as real managed dialog chrome unless
+     * explicitly marked TOOLWINDOW or NOACTIVATE. */
+    int has_dialog_chrome = ((rw->style & WS_CAPTION) == WS_CAPTION) ||
+                            ((rw->style & (WS_SYSMENU | WS_DLGFRAME)) != 0);
+    return (((rw->style & WS_POPUP) && !has_dialog_chrome) ||
             (rw->exStyle & WS_EX_TOOLWINDOW) ||
             (rw->exStyle & WS_EX_NOACTIVATE)) ? 1 : 0;
 }
@@ -369,7 +374,8 @@ static int should_be_override_redirect(const RailWin *rw) {
     if (!is_popup_like_style(rw)) return 0;
     if (rw->exStyle & WS_EX_APPWINDOW) return 0;
     if (rw->style & (WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) return 0;
-    if (((rw->style & WS_CAPTION) == WS_CAPTION) && !(rw->exStyle & WS_EX_NOACTIVATE)) return 0;
+    if (((rw->style & WS_CAPTION) == WS_CAPTION || (rw->style & (WS_SYSMENU | WS_DLGFRAME))) &&
+        !(rw->exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return 0;
     if (is_owned_layered_popup(rw)) {
         const RailWin *ow = find_by_wid(rw->ownerWindowId);
         if (ow && should_be_child_overlay(rw, ow)) return 1;
