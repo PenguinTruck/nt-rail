@@ -276,6 +276,7 @@ void destroy_rail_win(uint32_t wid) {
         if (g_wins[i]->windowId == wid) {
             RailWin *rw = g_wins[i];
             if (g_focused_rw == rw) g_focused_rw = NULL;
+            if (g_hover_rw == rw) g_hover_rw = NULL;
             if (g_ptr_locked_rw == rw) { XUngrabPointer(g_dpy, CurrentTime); g_ptr_locked_rw = NULL; }
             if (rw->xic) { XDestroyIC(rw->xic); rw->xic = NULL; }
             if (!rw->wl_blocked) {

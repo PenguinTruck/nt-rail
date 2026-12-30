@@ -280,6 +280,7 @@ extern int      g_active_is_rail;
 extern XIM      g_xim;
 extern XIMStyle g_xim_style;
 extern RailWin *g_focused_rw;
+extern RailWin *g_hover_rw;
 extern uint32_t g_shm_last_ime_seq;
 extern uint32_t g_shm_last_wl_seq;
 extern uint32_t g_shm_last_icon_seq;

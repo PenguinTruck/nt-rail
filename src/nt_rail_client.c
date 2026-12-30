@@ -47,6 +47,7 @@ int      g_active_is_rail = 0;
 XIM      g_xim = NULL;
 XIMStyle g_xim_style = 0;
 RailWin *g_focused_rw = NULL;
+RailWin *g_hover_rw = NULL;
 uint32_t g_shm_last_ime_seq = 0xFFFFFFFFu;
 uint32_t g_shm_last_wl_seq = 0xFFFFFFFFu;
 uint32_t g_shm_last_icon_seq = 0xFFFFFFFFu;
@@ -492,19 +493,48 @@ int main(int argc, char **argv) {
     start_portal_vsock_listener();
 
     int x11_fd = ConnectionNumber(g_dpy);
+    int64_t  last_frame_ms  = now_ms();
+    int64_t  last_input_ms  = last_frame_ms;
+    uint32_t prev_gseq      = g_shm_hdr ? __atomic_load_n(&g_shm_hdr->global_frame_seq, __ATOMIC_RELAXED) : 0u;
+    uint32_t prev_host_act  = 0xFFFFFFFFu;
     while (!g_quit) {
         int64_t t0 = now_ms();
+        int had_x11 = 0;
         if (XPending(g_dpy) > 0) {
             process_x11_events();
+            had_x11 = 1;
         }
         int64_t t1 = now_ms();
+        uint32_t host_act = (g_focused_rw != NULL || g_hover_rw != NULL) ? 1u : 0u;
+        if (g_shm_hdr && host_act != prev_host_act) {
+            __atomic_store_n(&g_shm_hdr->host_win_active, host_act, __ATOMIC_RELEASE);
+            if (host_act) last_input_ms = t1;
+            prev_host_act = host_act;
+        }
+        if (had_x11) last_input_ms = t1;
+
         struct pollfd pfds[3] = {
             { .fd = x11_fd, .events = POLLIN },
             { .fd = g_wake_pipe[0], .events = POLLIN },
             { .fd = g_ctl_fd, .events = POLLIN }
         };
         int npfds = (g_ctl_fd >= 0) ? 3 : 2;
-        int timeout_ms = g_shm_hdr ? 1 : 25;
+        int timeout_ms = 25;
+        if (g_shm_hdr) {
+            int64_t f_idle = t1 - last_frame_ms;
+            int64_t i_idle = t1 - last_input_ms;
+            uint32_t max_fps = __atomic_load_n(&g_shm_hdr->max_fps, __ATOMIC_RELAXED);
+            int cap_ms = (max_fps > 0 && max_fps <= 240) ? (int)(1000u / max_fps) : 1;
+            if (cap_ms < 1) cap_ms = 1;
+            if (cap_ms > 333) cap_ms = 333;
+            if (!host_act && f_idle >= 2000 && i_idle >= 2000) {
+                timeout_ms = 200; /* 5 Hz background deep sleep; X11 events wake poll() in 0ms */
+            } else if (f_idle >= 100 && i_idle >= 500) {
+                timeout_ms = (cap_ms > 16) ? cap_ms : 16; /* idle: never faster than user FPS cap */
+            } else {
+                timeout_ms = cap_ms;
+            }
+        }
         if (poll(pfds, npfds, timeout_ms) < 0) {
             if (errno == EINTR) continue;
             break;
@@ -512,20 +542,30 @@ int main(int argc, char **argv) {
         int64_t t2 = now_ms();
         if (npfds == 3 && (pfds[2].revents & POLLIN)) {
             poll_rail_ctl_socket();
+            last_input_ms = t2;
         }
         if (pfds[1].revents & POLLIN) {
             char drain[64];
             while (read(g_wake_pipe[0], drain, sizeof(drain)) > 0) {}
             apply_queued_events();
             nt_clip_process_queue();
+            last_frame_ms = t2;
         }
         int64_t t3 = now_ms();
         if ((pfds[0].revents & POLLIN) || XPending(g_dpy) > 0) {
             process_x11_events();
+            last_input_ms = t3;
         }
         int64_t t4 = now_ms();
         sync_video_targets_if_needed();
         poll_shm_frames();
+        if (g_shm_hdr) {
+            uint32_t gseq = __atomic_load_n(&g_shm_hdr->global_frame_seq, __ATOMIC_RELAXED);
+            if (gseq != prev_gseq) {
+                prev_gseq = gseq;
+                last_frame_ms = t4;
+            }
+        }
         flush_pending_maps();
         prune_stale_reconnecting_wins();
         save_geom_cache_if_needed(0);

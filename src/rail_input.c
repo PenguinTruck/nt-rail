@@ -1007,9 +1007,11 @@ void process_x11_events(void) {
                         } else if (ev.xcrossing.mode == NotifyNormal &&
                                    ev.xcrossing.detail != NotifyInferior) {
                             /* Pointer left this RAIL window; park Windows cursor per --cursor-park mode */
+                            if (g_hover_rw == rw) g_hover_rw = NULL;
                             park_windows_cursor();
                         }
                     } else {
+                        g_hover_rw = rw;
                         rw->in_wm_grab = 0;
                         if (rw->in_local_move && !(ev.xcrossing.state & Button1Mask)) {
                             finish_local_move(rw);
